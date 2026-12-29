@@ -69,8 +69,72 @@ int main(int argc, char** argv) {
 
     const Point slope[] = {{0, 0, 0}, {0, 3, 4}};
     const auto segments = ribbon_segments(slope);
-    require(segments.size() >= 5, "ribbon samples true 3D length");
+    require(segments.size() == 5, "ribbon samples true 3D length with non-overlapping 1 m pieces");
     require(near(segments[0].end.y, 0.6f) && near(segments[0].end.z, 0.8f), "segment tangents preserve grade");
+    require(near(segments[1].start.y, segments[0].end.y) && near(segments[1].start.z, segments[0].end.z),
+            "consecutive segments meet edge-to-edge without overlap");
+    for (const auto& s : segments)
+        require(s.band == SegmentBand::blue, "straight road uses Forza cruise blue band");
+
+    // World-anchored phase-locking: advancing the path start keeps arrows stationary on the road.
+    RibbonSmoother smoother;
+    const Point road0[] = {{0, 0, 0}, {0, 0, 30}};
+    const auto sm0 = smoother.update(road0, 0.016f);
+    const auto seg0 = ribbon_segments(sm0, smoother.phase());
+    require(seg0.size() >= 25 && near(seg0[1].start.z, 1.0f), "initial arrow sits at z=1.0");
+
+    const Point road1[] = {{0, 0, 0.35f}, {0, 0, 30.35f}};
+    const auto sm1 = smoother.update(road1, 0.016f);
+    const auto seg1 = ribbon_segments(sm1, smoother.phase());
+    require(!seg1.empty() && near(seg1[0].start.z, 1.0f),
+            "advancing 0.35 m keeps the arrow anchored at world z=1.0");
+
+    const Point road2[] = {{0, 0, 1.25f}, {0, 0, 31.25f}};
+    const auto sm2 = smoother.update(road2, 0.016f);
+    const auto seg2 = ribbon_segments(sm2, smoother.phase());
+    require(!seg2.empty() && near(seg2[0].start.z, 2.0f),
+            "passing z=1.0 wraps phase cleanly so the next arrow stays anchored at world z=2.0");
+
+    // Temporal + spatial jitter damping: a sudden 0.4 m vertical/lateral spike is damped.
+    std::vector<Point> jittered;
+    for (int i = 0; i <= 30; ++i) {
+        const float z = 1.25f + static_cast<float>(i);
+        const float bump = (i == 10) ? 0.40f : 0.0f;
+        jittered.push_back({bump, bump, z});
+    }
+    const auto sm_jitter = smoother.update(jittered, 0.016f);
+    float max_y = 0.0f, max_x = 0.0f;
+    for (const auto& p : sm_jitter) {
+        max_x = std::max(max_x, std::abs(p.x));
+        max_y = std::max(max_y, std::abs(p.y));
+    }
+    require(max_x < 0.15f && max_y < 0.12f, "placement smoother must damp sudden lateral and vertical spikes");
+
+    // Genuine reroute snaps immediately instead of ghost-blending.
+    const Point rerouted_road[] = {{12.0f, 0.0f, 5.0f}, {12.0f, 0.0f, 35.0f}};
+    const auto sm_reroute = smoother.update(rerouted_road, 0.016f);
+    require(!sm_reroute.empty() && near(sm_reroute.front().x, 12.0f),
+            "a large reroute discontinuity snaps immediately");
+
+    // Forza curvature color coding: straight lead-in + tight 20 m radius turn triggers yellow/red.
+    std::vector<Point> tight_turn;
+    for (int i = 0; i <= 30; ++i) tight_turn.push_back({0.0f, 0.0f, static_cast<float>(i)});
+    constexpr float radius = 20.0f;
+    for (int deg = 5; deg <= 90; deg += 5) {
+        const float rad = static_cast<float>(deg) * 3.14159265f / 180.0f;
+        tight_turn.push_back({radius * (1.0f - std::cos(rad)), 0.0f, 30.0f + radius * std::sin(rad)});
+    }
+    const auto turn_segs = ribbon_segments(tight_turn);
+    bool saw_blue = false, saw_red = false, saw_leadin = false;
+    for (std::size_t i = 0; i < turn_segs.size(); ++i) {
+        if (turn_segs[i].band == SegmentBand::blue) saw_blue = true;
+        if (turn_segs[i].band == SegmentBand::red) saw_red = true;
+        if (i >= 18 && i < 29 &&
+            (turn_segs[i].band == SegmentBand::yellow || turn_segs[i].band == SegmentBand::red))
+            saw_leadin = true;
+    }
+    require(saw_blue && saw_red && saw_leadin,
+            "tight corner must transition from blue cruise through braking lead-in to red apex");
 
     MapGraph parallel;
     parallel.add({1, 2, {{0, 0, 0}, {0, 0, 100}}});

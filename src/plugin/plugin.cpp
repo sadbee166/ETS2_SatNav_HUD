@@ -79,6 +79,7 @@ NavigationReader navigation;
 satnav::MapGraph map;
 std::vector<satnav::NodeId> route;
 std::vector<satnav::Point> previous_path;
+satnav::RibbonSmoother ribbon_smoother;
 std::optional<satnav::Pose> truck;
 scs_log_t game_log = nullptr;
 bool driving = false;
@@ -134,9 +135,21 @@ SCSAPI_VOID distance_callback(const scs_string_t, const scs_u32_t, const scs_val
     has_navigation = value && value->value_float.value > 0.5f;
 }
 
+rto::Band to_world_band(satnav::SegmentBand band) {
+    switch (band) {
+    case satnav::SegmentBand::red: return rto::Band::red;
+    case satnav::SegmentBand::yellow: return rto::Band::yellow;
+    case satnav::SegmentBand::green: return rto::Band::green;
+    case satnav::SegmentBand::blue:
+    default: return rto::Band::blue;
+    }
+}
+
 void update_trace() {
     if (!driving || !truck || !has_navigation) {
         previous_path.clear();
+        ribbon_smoother.reset();
+        last_path_update = 0;
         rto::world::publish({});
         return;
     }
@@ -150,7 +163,8 @@ void update_trace() {
         }
         if (!connected) route.clear();
     }
-    if (now - last_path_update < 100) return;
+    if (last_path_update != 0 && now - last_path_update < 16) return;
+    const float dt = last_path_update != 0 ? static_cast<float>(now - last_path_update) * 0.001f : 0.016f;
     last_path_update = now;
     auto path = satnav::build_trace(map, route, *truck, 150.0f, previous_path);
     if (now - last_diagnostic >= 2500) {
@@ -163,7 +177,8 @@ void update_trace() {
     }
     previous_path = std::move(path);
     if (!render_ready) return;
-    const auto segments = satnav::ribbon_segments(previous_path);
+    const auto smoothed = ribbon_smoother.update(previous_path, dt);
+    const auto segments = satnav::ribbon_segments(smoothed, ribbon_smoother.phase());
     std::vector<rto::world::Piece> pieces;
     pieces.reserve(segments.size());
     // The cached lane height includes road banking. Leave a small clearance
@@ -173,7 +188,8 @@ void update_trace() {
         const auto& a = segment.start;
         const auto& b = segment.end;
         pieces.push_back({rto::world::piece_transform(a.x, a.y + road_offset, a.z,
-                                                     b.x, b.y + road_offset, b.z), rto::Band::blue});
+                                                     b.x, b.y + road_offset, b.z),
+                          to_world_band(segment.band)});
     }
     rto::world::publish(std::move(pieces));
 }
@@ -194,6 +210,8 @@ SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_conte
         has_navigation = false;
         route.clear();
         previous_path.clear();
+        ribbon_smoother.reset();
+        last_path_update = 0;
         rto::world::release_models();
 #ifdef SATNAV_ENABLE_HUD
         windscreen_hud.set_enabled(false);

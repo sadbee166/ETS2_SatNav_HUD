@@ -42,9 +42,33 @@ private:
 std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> route,
                                Pose truck, float lookahead, std::span<const Point> previous = {});
 
-struct Segment { Point start, end; };
+enum class SegmentBand {
+    blue,
+    green,
+    yellow,
+    red,
+};
 
-// The model is one meter long. Positions and tangents follow the route geometry.
-std::vector<Segment> ribbon_segments(std::span<const Point> path);
+struct Segment {
+    Point start, end;
+    SegmentBand band = SegmentBand::blue;
+};
+
+// Spatially smooths raw map polylines, damps frame-to-frame placement jitter,
+// and maintains a world-anchored phase so arrows stay stationary on the road.
+class RibbonSmoother {
+public:
+    void reset();
+    std::vector<Point> update(std::span<const Point> raw_path, float dt_seconds);
+    float phase() const { return phase_; }
+
+private:
+    std::vector<Point> smoothed_;
+    float phase_ = 0.0f;
+};
+
+// The model is one meter long. Positions, tangents, and curvature bands follow
+// the route geometry with non-overlapping 1.0 m spacing.
+std::vector<Segment> ribbon_segments(std::span<const Point> path, float phase = 0.0f);
 
 } // namespace satnav
