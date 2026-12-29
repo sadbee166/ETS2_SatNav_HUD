@@ -1,0 +1,433 @@
+#include "hud/hud_config.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iomanip>
+#include <locale>
+#include <numbers>
+#include <sstream>
+#include <system_error>
+
+namespace hud {
+
+namespace {
+
+constexpr float kDegToRad = std::numbers::pi_v<float> / 180.0f;
+
+std::string_view trim_view(std::string_view s) {
+    const auto is_space = [](unsigned char c) { return std::isspace(c) != 0; };
+    while (!s.empty() && is_space(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+    while (!s.empty() && is_space(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+    return s;
+}
+
+std::string to_lower(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
+    return out;
+}
+
+int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+RgbColor scale_rgb(RgbColor c, float factor) {
+    const auto ch = [&](std::uint8_t v) -> std::uint8_t {
+        return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(v * factor)), 0, 255));
+    };
+    return {ch(c.r), ch(c.g), ch(c.b)};
+}
+
+std::string_view strip_comments(std::string_view line) {
+    line = trim_view(line);
+    if (line.empty() || line.front() == ';' || line.front() == '#') return {};
+
+    if (const std::size_t semi = line.find(';'); semi != std::string_view::npos) {
+        line = line.substr(0, semi);
+    }
+
+    const std::size_t eq = line.find('=');
+    const std::size_t first_hash = line.find('#');
+    if (first_hash != std::string_view::npos) {
+        if (eq == std::string_view::npos || first_hash < eq) {
+            line = line.substr(0, first_hash);
+        } else {
+            std::size_t val_start = eq + 1;
+            while (val_start < line.size() && std::isspace(static_cast<unsigned char>(line[val_start])) != 0) {
+                ++val_start;
+            }
+            const std::size_t search_from = (val_start < line.size() && line[val_start] == '#')
+                ? (val_start + 1)
+                : val_start;
+            if (const std::size_t inline_hash = line.find('#', search_from);
+                inline_hash != std::string_view::npos) {
+                line = line.substr(0, inline_hash);
+            }
+        }
+    }
+    return trim_view(line);
+}
+
+bool parse_bool_strict(std::string_view v, bool& out) {
+    if (v == "1" || v == "true" || v == "yes" || v == "on") {
+        out = true;
+        return true;
+    }
+    if (v == "0" || v == "false" || v == "no" || v == "off") {
+        out = false;
+        return true;
+    }
+    return false;
+}
+
+bool parse_float_strict(std::string_view v, float& out) {
+    if (v.empty()) return false;
+    float parsed = 0.0f;
+    const char* begin = v.data();
+    const char* end = begin + v.size();
+    const auto res = std::from_chars(begin, end, parsed);
+    if (res.ec != std::errc{} || res.ptr != end) return false;
+    out = parsed;
+    return true;
+}
+
+} // namespace
+
+std::string format_hex_color(RgbColor c) {
+    char buf[8]{};
+    std::snprintf(buf, sizeof(buf), "#%02X%02X%02X", c.r, c.g, c.b);
+    return buf;
+}
+
+bool parse_hex_color(std::string_view text, RgbColor& out) {
+    text = trim_view(text);
+    if (!text.empty() && text.front() == '#') text.remove_prefix(1);
+    if (text.size() != 6) return false;
+
+    int nibbles[6]{};
+    for (std::size_t i = 0; i < 6; ++i) {
+        nibbles[i] = hex_nibble(text[i]);
+        if (nibbles[i] < 0) return false;
+    }
+    out.r = static_cast<std::uint8_t>((nibbles[0] << 4) | nibbles[1]);
+    out.g = static_cast<std::uint8_t>((nibbles[2] << 4) | nibbles[3]);
+    out.b = static_cast<std::uint8_t>((nibbles[4] << 4) | nibbles[5]);
+    return true;
+}
+
+WindscreenMount HudConfig::to_mount() const {
+    WindscreenMount m{};
+    m.head_relative_offset = {offset_x_m, offset_y_m, -distance_m};
+    m.width_m = kBaseWidthM * scale;
+    m.height_m = kBaseHeightM * scale;
+    m.pitch_rake_rad = pitch_deg * kDegToRad;
+    m.yaw_rad = yaw_deg * kDegToRad;
+    m.opacity = opacity;
+    return m;
+}
+
+void clamp_hud_config(HudConfig& cfg) {
+    cfg.scale = std::clamp(cfg.scale, 0.25f, 3.0f);
+    cfg.offset_x_m = std::clamp(cfg.offset_x_m, -1.0f, 1.0f);
+    cfg.offset_y_m = std::clamp(cfg.offset_y_m, -0.8f, 0.8f);
+    cfg.distance_m = std::clamp(cfg.distance_m, 0.30f, 3.0f);
+    cfg.pitch_deg = std::clamp(cfg.pitch_deg, -45.0f, 45.0f);
+    cfg.yaw_deg = std::clamp(cfg.yaw_deg, -45.0f, 45.0f);
+    cfg.opacity = std::clamp(cfg.opacity, 0.0f, 1.0f);
+}
+
+std::string format_hud_config(const HudConfig& cfg) {
+    HudConfig clamped = cfg;
+    clamp_hud_config(clamped);
+
+    std::ostringstream oss;
+    oss.imbue(std::locale::classic());
+    oss << std::fixed;
+    oss << "; ETS2 SatNav Windscreen HUD settings.\n"
+        << "; Changes saved to this file auto-reload while driving.\n"
+        << "; In-game adjustment hotkeys: Ctrl+Alt+Arrows (X/Y offset),\n"
+        << "; Ctrl+Alt+PageUp/PageDown (distance), Ctrl+Alt+Plus/Minus (scale), Ctrl+Alt+0 (reset).\n"
+        << "\n"
+        << "[hud]\n"
+        << "; Enable or disable the windscreen HUD (1 = on, 0 = off)\n"
+        << "enabled = " << (clamped.enabled ? 1 : 0) << "\n"
+        << "; Attitude HUD element visibility (1 = on, 0 = off)\n"
+        << "show_roll = " << (clamped.visibility.show_roll ? 1 : 0) << "\n"
+        << "show_pitch = " << (clamped.visibility.show_pitch ? 1 : 0) << "\n"
+        << "show_heading = " << (clamped.visibility.show_heading ? 1 : 0) << "\n"
+        << "show_flight_path_marker = " << (clamped.visibility.show_flight_path_marker ? 1 : 0) << "\n"
+        << "show_boresight = " << (clamped.visibility.show_boresight ? 1 : 0) << "\n"
+        << "show_combiner_brackets = " << (clamped.visibility.show_combiner_brackets ? 1 : 0) << "\n"
+        << "; Uniform size multiplier applied to 0.44m x 0.2475m [0.25 .. 3.0]\n"
+        << "scale = " << std::setprecision(2) << clamped.scale << "\n"
+        << "; Horizontal offset in meters relative to driver eye (- left, + right) [-1.0 .. 1.0]\n"
+        << "offset_x_m = " << std::setprecision(3) << clamped.offset_x_m << "\n"
+        << "; Vertical offset in meters relative to driver eye (- down, + up) [-0.8 .. 0.8]\n"
+        << "offset_y_m = " << std::setprecision(3) << clamped.offset_y_m << "\n"
+        << "; Forward distance in meters ahead of driver eye [0.30 .. 3.0]\n"
+        << "distance_m = " << std::setprecision(3) << clamped.distance_m << "\n"
+        << "; Vertical rake tilt in degrees [-45 .. 45]\n"
+        << "pitch_deg = " << std::setprecision(1) << clamped.pitch_deg << "\n"
+        << "; Horizontal yaw angle in degrees [-45 .. 45]\n"
+        << "yaw_deg = " << std::setprecision(1) << clamped.yaw_deg << "\n"
+        << "; HUD opacity [0.0 .. 1.0]\n"
+        << "opacity = " << std::setprecision(2) << clamped.opacity << "\n"
+        << "\n"
+        << "[hud.colors]\n"
+        << "; Hex RGB colors (#RRGGBB). If only primary is set, omitted primary_dim/shadow/glass_fill auto-tint from it.\n"
+        << "primary = " << format_hex_color(clamped.palette.primary) << "\n"
+        << "primary_dim = " << format_hex_color(clamped.palette.primary_dim) << "\n"
+        << "accent = " << format_hex_color(clamped.palette.accent) << "\n"
+        << "caution = " << format_hex_color(clamped.palette.caution) << "\n"
+        << "alert = " << format_hex_color(clamped.palette.alert) << "\n"
+        << "flash = " << format_hex_color(clamped.palette.flash) << "\n"
+        << "shadow = " << format_hex_color(clamped.palette.shadow) << "\n"
+        << "glass_fill = " << format_hex_color(clamped.palette.glass_fill) << "\n\n"
+        << "[driving_line]\n"
+        << "; Minimum approach distance in meters, extended to 10 seconds at speed.\n"
+        << "lead_distance_m = " << clamped.driving_line.lead_distance_m << "\n"
+        << "; Distance traveled while moving diagonally into the required lane.\n"
+        << "lane_change_distance_m = " << clamped.driving_line.lane_change_distance_m << "\n"
+        << "; Arrow length preset in meters (0.45, 0.90, 1.35, 1.80).\n"
+        << "arrow_length_m = " << clamped.driving_line.arrow_length_m << "\n"
+        << "; Distance between arrows in meters (minimum 0.50).\n"
+        << "arrow_interval_m = " << std::setprecision(3) << clamped.driving_line.arrow_interval_m << "\n";
+    return oss.str();
+}
+
+HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool* has_missing_keys) {
+    HudConfig cfg;
+    std::ostringstream problems;
+    std::string section;
+
+    constexpr std::uint32_t kAllKnownKeysMask = (1u << 26) - 1u;
+    std::uint32_t seen_keys = 0;
+
+    bool has_primary = false;
+    bool has_primary_dim = false;
+    bool has_shadow = false;
+    bool has_glass_fill = false;
+
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        const std::size_t nl = text.find('\n', pos);
+        std::string_view line = (nl == std::string_view::npos)
+            ? text.substr(pos)
+            : text.substr(pos, nl - pos);
+        pos = (nl == std::string_view::npos) ? text.size() : nl + 1;
+
+        line = strip_comments(line);
+        if (line.empty()) continue;
+
+        if (line.front() == '[') {
+            const std::size_t close = line.find(']');
+            if (close == std::string_view::npos) {
+                problems << " malformed section '" << line << "';";
+                continue;
+            }
+            section = to_lower(trim_view(line.substr(1, close - 1)));
+            continue;
+        }
+
+        const std::size_t eq = line.find('=');
+        if (eq == std::string_view::npos) continue;
+
+        const std::string key = to_lower(trim_view(line.substr(0, eq)));
+        const std::string val = to_lower(trim_view(line.substr(eq + 1)));
+        const std::string id = section.empty() ? key : (section + "." + key);
+
+        if (id == "driving_line.lead_distance_m" || id == "driving_line.lane_change_distance_m") {
+            const bool lead = id == "driving_line.lead_distance_m";
+            seen_keys |= 1u << (lead ? 16 : 17);
+            float meters;
+            if (parse_float_strict(val, meters) && std::isfinite(meters) && meters > 0)
+                (lead ? cfg.driving_line.lead_distance_m : cfg.driving_line.lane_change_distance_m) = meters;
+            else problems << " invalid distance for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.arrow_length_m") {
+            seen_keys |= 1u << 18;
+            float meters;
+            if (parse_float_strict(val, meters) &&
+                (meters == 0.45f || meters == 0.90f || meters == 1.35f || meters == 1.80f))
+                cfg.driving_line.arrow_length_m = meters;
+            else problems << " invalid arrow length for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.arrow_interval_m") {
+            seen_keys |= 1u << 19;
+            float meters;
+            if (parse_float_strict(val, meters) && std::isfinite(meters) && meters >= 0.5f)
+                cfg.driving_line.arrow_interval_m = meters;
+            else problems << " invalid arrow interval for '" << id << "': '" << val << "';";
+        } else if (id == "hud.enabled") {
+            seen_keys |= (1u << 0);
+            bool b = cfg.enabled;
+            if (parse_bool_strict(val, b)) cfg.enabled = b;
+            else problems << " invalid bool for '" << id << "': '" << val << "';";
+        } else if (id == "hud.show_roll") {
+            seen_keys |= 1u << 20;
+            if (!parse_bool_strict(val, cfg.visibility.show_roll))
+                problems << " invalid bool for '" << id << "': '" << val << "';";
+        } else if (id == "hud.show_pitch") {
+            seen_keys |= 1u << 21;
+            if (!parse_bool_strict(val, cfg.visibility.show_pitch))
+                problems << " invalid bool for '" << id << "': '" << val << "';";
+        } else if (id == "hud.show_heading") {
+            seen_keys |= 1u << 22;
+            if (!parse_bool_strict(val, cfg.visibility.show_heading))
+                problems << " invalid bool for '" << id << "': '" << val << "';";
+        } else if (id == "hud.show_flight_path_marker") {
+            seen_keys |= 1u << 23;
+            if (!parse_bool_strict(val, cfg.visibility.show_flight_path_marker))
+                problems << " invalid bool for '" << id << "': '" << val << "';";
+        } else if (id == "hud.show_boresight") {
+            seen_keys |= 1u << 24;
+            if (!parse_bool_strict(val, cfg.visibility.show_boresight))
+                problems << " invalid bool for '" << id << "': '" << val << "';";
+        } else if (id == "hud.show_combiner_brackets") {
+            seen_keys |= 1u << 25;
+            if (!parse_bool_strict(val, cfg.visibility.show_combiner_brackets))
+                problems << " invalid bool for '" << id << "': '" << val << "';";
+        } else if (id == "hud.scale") {
+            seen_keys |= (1u << 1);
+            float f = cfg.scale;
+            if (parse_float_strict(val, f)) cfg.scale = f;
+            else problems << " invalid number for '" << id << "': '" << val << "';";
+        } else if (id == "hud.offset_x_m") {
+            seen_keys |= (1u << 2);
+            float f = cfg.offset_x_m;
+            if (parse_float_strict(val, f)) cfg.offset_x_m = f;
+            else problems << " invalid number for '" << id << "': '" << val << "';";
+        } else if (id == "hud.offset_y_m") {
+            seen_keys |= (1u << 3);
+            float f = cfg.offset_y_m;
+            if (parse_float_strict(val, f)) cfg.offset_y_m = f;
+            else problems << " invalid number for '" << id << "': '" << val << "';";
+        } else if (id == "hud.distance_m") {
+            seen_keys |= (1u << 4);
+            float f = cfg.distance_m;
+            if (parse_float_strict(val, f)) cfg.distance_m = f;
+            else problems << " invalid number for '" << id << "': '" << val << "';";
+        } else if (id == "hud.pitch_deg") {
+            seen_keys |= (1u << 5);
+            float f = cfg.pitch_deg;
+            if (parse_float_strict(val, f)) cfg.pitch_deg = f;
+            else problems << " invalid number for '" << id << "': '" << val << "';";
+        } else if (id == "hud.yaw_deg") {
+            seen_keys |= (1u << 6);
+            float f = cfg.yaw_deg;
+            if (parse_float_strict(val, f)) cfg.yaw_deg = f;
+            else problems << " invalid number for '" << id << "': '" << val << "';";
+        } else if (id == "hud.opacity") {
+            seen_keys |= (1u << 7);
+            float f = cfg.opacity;
+            if (parse_float_strict(val, f)) cfg.opacity = f;
+            else problems << " invalid number for '" << id << "': '" << val << "';";
+        } else if (id == "hud.colors.primary") {
+            seen_keys |= (1u << 8);
+            RgbColor c{};
+            if (parse_hex_color(val, c)) { cfg.palette.primary = c; has_primary = true; }
+            else problems << " invalid color for '" << id << "': '" << val << "';";
+        } else if (id == "hud.colors.primary_dim") {
+            seen_keys |= (1u << 9);
+            RgbColor c{};
+            if (parse_hex_color(val, c)) { cfg.palette.primary_dim = c; has_primary_dim = true; }
+            else problems << " invalid color for '" << id << "': '" << val << "';";
+        } else if (id == "hud.colors.accent") {
+            seen_keys |= (1u << 10);
+            RgbColor c{};
+            if (parse_hex_color(val, c)) cfg.palette.accent = c;
+            else problems << " invalid color for '" << id << "': '" << val << "';";
+        } else if (id == "hud.colors.caution") {
+            seen_keys |= (1u << 11);
+            RgbColor c{};
+            if (parse_hex_color(val, c)) cfg.palette.caution = c;
+            else problems << " invalid color for '" << id << "': '" << val << "';";
+        } else if (id == "hud.colors.alert") {
+            seen_keys |= (1u << 12);
+            RgbColor c{};
+            if (parse_hex_color(val, c)) cfg.palette.alert = c;
+            else problems << " invalid color for '" << id << "': '" << val << "';";
+        } else if (id == "hud.colors.flash") {
+            seen_keys |= (1u << 13);
+            RgbColor c{};
+            if (parse_hex_color(val, c)) cfg.palette.flash = c;
+            else problems << " invalid color for '" << id << "': '" << val << "';";
+        } else if (id == "hud.colors.shadow") {
+            seen_keys |= (1u << 14);
+            RgbColor c{};
+            if (parse_hex_color(val, c)) { cfg.palette.shadow = c; has_shadow = true; }
+            else problems << " invalid color for '" << id << "': '" << val << "';";
+        } else if (id == "hud.colors.glass_fill") {
+            seen_keys |= (1u << 15);
+            RgbColor c{};
+            if (parse_hex_color(val, c)) { cfg.palette.glass_fill = c; has_glass_fill = true; }
+            else problems << " invalid color for '" << id << "': '" << val << "';";
+        } else {
+            problems << " unknown setting '" << id << "';";
+        }
+    }
+
+    if (has_primary && cfg.palette.primary != HudPalette{}.primary) {
+        if (!has_primary_dim) cfg.palette.primary_dim = scale_rgb(cfg.palette.primary, 0.80f);
+        if (!has_shadow) cfg.palette.shadow = scale_rgb(cfg.palette.primary, 0.06f);
+        if (!has_glass_fill) cfg.palette.glass_fill = scale_rgb(cfg.palette.primary, 0.09f);
+    }
+
+    clamp_hud_config(cfg);
+    if (has_missing_keys) *has_missing_keys = (seen_keys != kAllKnownKeysMask);
+    if (report) {
+        const std::string p = problems.str();
+        if (!p.empty()) *report = "ignored:" + p;
+        else report->clear();
+    }
+    return cfg;
+}
+
+HudConfig parse_hud_config(std::string_view text, std::string* report) {
+    return parse_hud_config_impl(text, report, nullptr);
+}
+
+HudConfig load_hud_config(const std::filesystem::path& path, std::string* report) {
+    std::ifstream in(path);
+    if (!in) {
+        HudConfig defaults;
+        save_hud_config(path, defaults);
+        if (report) *report = "wrote default HUD config to " + path.string();
+        return defaults;
+    }
+
+    std::ostringstream buf;
+    buf << in.rdbuf();
+    in.close();
+    std::string parse_report;
+    bool has_missing_keys = false;
+    HudConfig cfg = parse_hud_config_impl(buf.str(), &parse_report, &has_missing_keys);
+    const bool completed = has_missing_keys && parse_report.empty() && save_hud_config(path, cfg);
+    if (report) {
+        *report = (completed ? "loaded and completed HUD config at " : "loaded HUD config from ") + path.string();
+        if (!parse_report.empty()) *report += " (" + parse_report + ")";
+    }
+    return cfg;
+}
+
+bool save_hud_config(const std::filesystem::path& path, const HudConfig& cfg) {
+    const auto parent = path.parent_path();
+    if (!parent.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(parent, ec);
+    }
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    const std::string text = format_hud_config(cfg);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    out.flush();
+    return out.good();
+}
+
+} // namespace hud

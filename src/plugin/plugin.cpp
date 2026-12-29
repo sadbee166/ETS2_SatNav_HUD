@@ -18,10 +18,11 @@
 
 #include "plugin/engine.hpp"
 #include "plugin/log.hpp"
-#include "plugin/world_lines.hpp"
+#include "satnav_world_lines.hpp"
 #include "route/route.hpp"
 
 #ifdef SATNAV_ENABLE_HUD
+#include "hud/hud_config.hpp"
 #include "hud/scs_telemetry_collector.hpp"
 #include "hud/windscreen_hud.hpp"
 #endif
@@ -81,6 +82,7 @@ std::vector<satnav::NodeId> route;
 std::vector<satnav::Point> previous_path;
 satnav::RibbonSmoother ribbon_smoother;
 std::optional<satnav::Pose> truck;
+float truck_speed = 0.0f;
 scs_log_t game_log = nullptr;
 bool driving = false;
 bool render_ready = false;
@@ -92,7 +94,115 @@ ULONGLONG last_route_update = 0, last_path_update = 0, last_diagnostic = 0;
 #ifdef SATNAV_ENABLE_HUD
 hud::ScsTelemetryCollector hud_collector;
 hud::WindscreenHud windscreen_hud;
+hud::HudConfig hud_config;
+std::filesystem::path hud_config_path;
+std::filesystem::file_time_type hud_config_mtime{};
+bool hud_config_has_mtime = false;
+bool hud_config_dirty = false;
+ULONGLONG last_hud_config_check = 0;
+ULONGLONG last_hud_hotkey_repeat = 0;
+ULONGLONG last_hud_nudge_ms = 0;
 bool hud_ready = false;
+
+void apply_hud_config() {
+    windscreen_hud.set_mount(hud_config.to_mount());
+    windscreen_hud.set_palette(hud_config.palette);
+    windscreen_hud.set_visibility(hud_config.visibility);
+    windscreen_hud.set_enabled(hud_ready && driving && hud_config.enabled);
+}
+
+void refresh_hud_config_mtime() {
+    std::error_code ec;
+    const auto mtime = std::filesystem::last_write_time(hud_config_path, ec);
+    if (!ec) {
+        hud_config_mtime = mtime;
+        hud_config_has_mtime = true;
+    } else {
+        hud_config_has_mtime = false;
+    }
+}
+
+void flush_hud_config() {
+    if (!hud_config_dirty) return;
+    if (hud::save_hud_config(hud_config_path, hud_config)) {
+        refresh_hud_config_mtime();
+        hud_config_dirty = false;
+        char buf[192]{};
+        std::snprintf(buf, sizeof(buf),
+                      "Saved HUD config: scale=%.2f offset=(%.3f, %.3f) dist=%.3f pitch=%.1f yaw=%.1f opacity=%.2f",
+                      hud_config.scale, hud_config.offset_x_m, hud_config.offset_y_m,
+                      hud_config.distance_m, hud_config.pitch_deg, hud_config.yaw_deg,
+                      hud_config.opacity);
+        rto::log::info(buf);
+    }
+}
+
+void poll_hud_config(ULONGLONG now) {
+    if (hud_config_dirty || now - last_hud_config_check < 1000) return;
+    last_hud_config_check = now;
+    std::error_code ec;
+    const auto mtime = std::filesystem::last_write_time(hud_config_path, ec);
+    if (!ec && (!hud_config_has_mtime || mtime != hud_config_mtime)) {
+        std::string report;
+        hud_config = hud::load_hud_config(hud_config_path, &report);
+        refresh_hud_config_mtime();
+        apply_hud_config();
+        rto::log::info("HUD config reloaded: " + report);
+    }
+}
+
+void poll_hud_hotkeys(ULONGLONG now) {
+    if (hud_config_dirty && now - last_hud_nudge_ms >= 500) {
+        flush_hud_config();
+    }
+
+    HWND fg = GetForegroundWindow();
+    DWORD fg_pid = 0;
+    if (!fg || (GetWindowThreadProcessId(fg, &fg_pid), fg_pid != GetCurrentProcessId())) {
+        last_hud_hotkey_repeat = 0;
+        return;
+    }
+
+    const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    if (!ctrl || !alt) {
+        last_hud_hotkey_repeat = 0;
+        return;
+    }
+
+    if (last_hud_hotkey_repeat != 0 && now - last_hud_hotkey_repeat < 120) return;
+
+    const auto key_down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    bool changed = false;
+    if (key_down(VK_LEFT)) { hud_config.offset_x_m -= 0.01f; changed = true; }
+    if (key_down(VK_RIGHT)) { hud_config.offset_x_m += 0.01f; changed = true; }
+    if (key_down(VK_UP)) { hud_config.offset_y_m += 0.01f; changed = true; }
+    if (key_down(VK_DOWN)) { hud_config.offset_y_m -= 0.01f; changed = true; }
+    if (key_down(VK_PRIOR)) { hud_config.distance_m += 0.02f; changed = true; }
+    if (key_down(VK_NEXT)) { hud_config.distance_m -= 0.02f; changed = true; }
+    if (key_down(VK_OEM_PLUS) || key_down(VK_ADD)) { hud_config.scale += 0.05f; changed = true; }
+    if (key_down(VK_OEM_MINUS) || key_down(VK_SUBTRACT)) { hud_config.scale -= 0.05f; changed = true; }
+    if (key_down('0') || key_down(VK_NUMPAD0)) {
+        const bool keep_enabled = hud_config.enabled;
+        const auto keep_line = hud_config.driving_line;
+        const auto keep_palette = hud_config.palette;
+        const auto keep_visibility = hud_config.visibility;
+        hud_config = hud::HudConfig{};
+        hud_config.enabled = keep_enabled;
+        hud_config.palette = keep_palette;
+        hud_config.visibility = keep_visibility;
+        hud_config.driving_line = keep_line;
+        changed = true;
+    }
+
+    if (changed) {
+        hud::clamp_hud_config(hud_config);
+        apply_hud_config();
+        hud_config_dirty = true;
+        last_hud_nudge_ms = now;
+        last_hud_hotkey_repeat = now;
+    }
+}
 #endif
 
 void log_bridge(int type, const char* message) {
@@ -124,7 +234,15 @@ SCSAPI_VOID placement_callback(const scs_string_t, const scs_u32_t, const scs_va
     const float heading = placement.orientation.heading * 2 * std::numbers::pi_v<float>;
     truck = satnav::Pose{{static_cast<float>(placement.position.x), static_cast<float>(placement.position.y),
                          static_cast<float>(placement.position.z)},
-                        {-std::sin(heading), 0, -std::cos(heading)}};
+                        {-std::sin(heading), 0, -std::cos(heading)}, truck_speed};
+}
+
+SCSAPI_VOID speed_callback(const scs_string_t, const scs_u32_t, const scs_value_t* value,
+                            const scs_context_t) {
+    truck_speed = value ? std::abs(value->value_float.value) : 0.0f;
+#ifdef SATNAV_ENABLE_HUD
+    hud_collector.feed_speed(value);
+#endif
 }
 
 SCSAPI_VOID distance_callback(const scs_string_t, const scs_u32_t, const scs_value_t* value,
@@ -166,19 +284,30 @@ void update_trace() {
     if (last_path_update != 0 && now - last_path_update < 16) return;
     const float dt = last_path_update != 0 ? static_cast<float>(now - last_path_update) * 0.001f : 0.016f;
     last_path_update = now;
-    auto path = satnav::build_trace(map, route, *truck, 150.0f, previous_path);
+    truck->speed_mps = truck_speed;
+    const float horizon = std::clamp(truck_speed * 12.0f, 150.0f, 400.0f);
+    std::vector<satnav::LaneChange> changes;
+    satnav::DrivingLine line;
+#ifdef SATNAV_ENABLE_HUD
+    line = hud_config.driving_line;
+#endif
+    auto path = satnav::build_trace(map, route, *truck, horizon, previous_path, &changes, line);
     if (now - last_diagnostic >= 2500) {
         last_diagnostic = now;
         rto::log::info("SatNav nodes=" + std::to_string(route.size()) +
                        " matched path points=" + std::to_string(path.size()) +
+                       " lane changes=" + std::to_string(changes.size()) +
                        " truck=" + std::to_string(truck->position.x) + "," +
                        std::to_string(truck->position.y) + "," + std::to_string(truck->position.z) +
-                       (route.empty() ? std::string{} : " first=" + std::to_string(route.front())));
+                       (route.empty() ? std::string{} : " first=" + std::to_string(route.front())) +
+                       (changes.empty() ? std::string{} : " shift=" + std::to_string(changes.front().start.x) + "," +
+                        std::to_string(changes.front().start.z) + " to=" + std::to_string(changes.front().end.x) + "," +
+                        std::to_string(changes.front().end.z)));
     }
     previous_path = std::move(path);
     if (!render_ready) return;
-    const auto smoothed = ribbon_smoother.update(previous_path, dt);
-    const auto segments = satnav::ribbon_segments(smoothed, ribbon_smoother.phase());
+    const auto smoothed = ribbon_smoother.update(previous_path, dt, line.arrow_interval_m);
+    const auto segments = satnav::ribbon_segments(smoothed, ribbon_smoother.phase(), changes, line);
     std::vector<rto::world::Piece> pieces;
     pieces.reserve(segments.size());
     // The cached lane height includes road banking. Leave a small clearance
@@ -191,7 +320,7 @@ void update_trace() {
                                                      b.x, b.y + road_offset, b.z),
                           to_world_band(segment.band)});
     }
-    rto::world::publish(std::move(pieces));
+    rto::world::publish(std::move(pieces), static_cast<std::size_t>(std::round(line.arrow_length_m / 0.45f)) - 1);
 }
 
 SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_context_t) {
@@ -201,7 +330,7 @@ SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_conte
         last_route_update = 0;
         rto::world::resume();
 #ifdef SATNAV_ENABLE_HUD
-        if (hud_ready) windscreen_hud.set_enabled(true);
+        apply_hud_config();
 #endif
         break;
     case SCS_TELEMETRY_EVENT_paused:
@@ -214,6 +343,7 @@ SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_conte
         last_path_update = 0;
         rto::world::release_models();
 #ifdef SATNAV_ENABLE_HUD
+        flush_hud_config();
         windscreen_hud.set_enabled(false);
         hud_collector.reset_dynamic();
 #endif
@@ -221,7 +351,12 @@ SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_conte
     case SCS_TELEMETRY_EVENT_frame_end:
         update_trace();
 #ifdef SATNAV_ENABLE_HUD
-        if (hud_ready && driving) windscreen_hud.update(hud_collector.snapshot());
+        if (driving) {
+            const ULONGLONG now = GetTickCount64();
+            if (hud_ready) poll_hud_hotkeys(now);
+            poll_hud_config(now);
+            if (hud_ready && hud_config.enabled) windscreen_hud.update(hud_collector.snapshot());
+        }
 #endif
         break;
     }
@@ -248,6 +383,9 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
         api->register_for_channel(SCS_TELEMETRY_TRUCK_CHANNEL_world_placement, SCS_U32_NIL,
                                   SCS_VALUE_TYPE_dplacement, SCS_TELEMETRY_CHANNEL_FLAG_each_frame,
                                   placement_callback, nullptr) != SCS_RESULT_ok ||
+        api->register_for_channel(SCS_TELEMETRY_TRUCK_CHANNEL_speed, SCS_U32_NIL,
+                                  SCS_VALUE_TYPE_float, SCS_TELEMETRY_CHANNEL_FLAG_each_frame,
+                                  speed_callback, nullptr) != SCS_RESULT_ok ||
         api->register_for_channel(SCS_TELEMETRY_TRUCK_CHANNEL_navigation_distance, SCS_U32_NIL,
                                   SCS_VALUE_TYPE_float, SCS_TELEMETRY_CHANNEL_FLAG_each_frame,
                                   distance_callback, nullptr) != SCS_RESULT_ok) {
@@ -272,6 +410,15 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
     }
 
 #ifdef SATNAV_ENABLE_HUD
+    hud_config_path = documents() / "ets2_satnav.ini";
+    std::string hud_cfg_report;
+    hud_config = hud::load_hud_config(hud_config_path, &hud_cfg_report);
+    rto::log::info(hud_cfg_report, true);
+    refresh_hud_config_mtime();
+    windscreen_hud.set_mount(hud_config.to_mount());
+    windscreen_hud.set_palette(hud_config.palette);
+    windscreen_hud.set_visibility(hud_config.visibility);
+
     windscreen_hud.set_logger([](const char* msg) { rto::log::info(msg); });
     if (!hud_collector.register_channels(api, /*register_shared_channels=*/false)) {
         rto::log::error("Could not register windscreen HUD telemetry channels", true);
@@ -288,6 +435,7 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
 SCSAPI_VOID scs_telemetry_shutdown() {
     driving = false;
 #ifdef SATNAV_ENABLE_HUD
+    flush_hud_config();
     windscreen_hud.shutdown();
     hud_ready = false;
 #endif

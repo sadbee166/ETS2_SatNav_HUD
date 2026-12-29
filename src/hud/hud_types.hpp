@@ -69,6 +69,7 @@ struct TelemetrySnapshot {
     float navigation_time_s = 0.0f;       // truck.navigation.time
 
     // Cabin / head anchors in vehicle space (meters, +X right, +Y up, -Z forward)
+    std::uint32_t truck_config_revision = 0;
     Vec3 cabin_position{0.0f, 1.8f, -1.2f};
     Vec3 head_position{-0.55f, 0.72f, 0.15f};
     Vec3 cabin_offset{};
@@ -112,6 +113,34 @@ struct WindscreenMount {
     float pitch_rake_rad = -0.14f;                   // tilted back slightly to match windshield rake
     float yaw_rad = 0.0f;
     float opacity = 0.92f;
+};
+
+struct HudVisibility {
+    bool show_roll = true;
+    bool show_pitch = true;
+    bool show_heading = true;
+    bool show_flight_path_marker = true;
+    bool show_boresight = true;
+    bool show_combiner_brackets = true;
+};
+
+struct RgbColor {
+    std::uint8_t r = 0;
+    std::uint8_t g = 0;
+    std::uint8_t b = 0;
+    bool operator==(const RgbColor&) const = default;
+};
+
+struct HudPalette {
+    RgbColor primary{64, 255, 168};     // #40FFA8
+    RgbColor primary_dim{44, 210, 140}; // #2CD28C
+    RgbColor accent{72, 224, 255};      // #48E0FF
+    RgbColor caution{255, 186, 44};     // #FFBA2C
+    RgbColor alert{255, 58, 66};        // #FF3A42
+    RgbColor flash{255, 245, 245};      // #FFF5F5
+    RgbColor shadow{4, 14, 10};         // #040E0A
+    RgbColor glass_fill{6, 22, 16};     // #061610
+    bool operator==(const HudPalette&) const = default;
 };
 
 } // namespace hud

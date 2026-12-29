@@ -1,6 +1,7 @@
 #pragma once
 
 #include <d3d11.h>
+#include <dxgi1_4.h>
 #include <wrl/client.h>
 
 #include <string>
@@ -32,19 +33,26 @@ public:
     void on_before_resize();
 
     // Renders the HUD onto `backbuffer_rtv` (with viewport `width` x `height`)
-    // at the projected 3D windscreen quad.
+    // at the projected 3D windscreen quad. When `ui_coverage_rtv` is provided,
+    // writes HUD coverage alpha to SV_Target1 in the same draw call.
     bool render_to_rtv(ID3D11RenderTargetView* backbuffer_rtv,
                        UINT width, UINT height,
                        const HudFrameState& state,
                        const ProjectedQuad& quad,
-                       float opacity);
+                       float opacity,
+                       ID3D11RenderTargetView* ui_coverage_rtv = nullptr,
+                       DXGI_COLOR_SPACE_TYPE color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                       const HudPalette& palette = {});
 
     // Convenience path for hooked IDXGISwapChain::Present: acquires backbuffer RTV
     // on demand and invokes render_to_rtv.
     bool render_to_swapchain(IDXGISwapChain* swap_chain,
                              const HudFrameState& state,
                              const ProjectedQuad& quad,
-                             float opacity, std::string* error = nullptr);
+                             float opacity, std::string* error = nullptr,
+                             ID3D11RenderTargetView* ui_coverage_rtv = nullptr,
+                             DXGI_COLOR_SPACE_TYPE color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                             const HudPalette& palette = {});
 
 private:
     bool create_offscreen_target(std::string* error);
@@ -53,6 +61,7 @@ private:
     bool initialized_ = false;
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> cached_backbuffer_;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> cached_backbuffer_rtv_;
 
     // Offscreen 1280x720 HUD surface
@@ -63,6 +72,7 @@ private:
     // 3D Windscreen combiner quad pipeline
     Microsoft::WRL::ComPtr<ID3D11VertexShader> quad_vs_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> quad_ps_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> quad_ps_coverage_;
     Microsoft::WRL::ComPtr<ID3D11InputLayout> quad_layout_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> quad_vb_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> quad_cb_;

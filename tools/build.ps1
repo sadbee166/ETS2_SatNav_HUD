@@ -1,3 +1,5 @@
+param([switch] $SkipZip)
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
@@ -15,7 +17,7 @@ try {
     if ($LASTEXITCODE) { throw 'MapPrep build failed.' }
     python tools/make_assets.py
     if ($LASTEXITCODE) { throw 'Model package build failed.' }
-    & (Join-Path $PSScriptRoot 'package.ps1')
+    & (Join-Path $PSScriptRoot 'package.ps1') -SkipZip:$SkipZip
 } finally {
     Pop-Location
 }

@@ -36,7 +36,7 @@ try
     using (var file = File.Create(temporary))
     using (var writer = new BinaryWriter(file))
     {
-        writer.Write(Encoding.ASCII.GetBytes("ETS2NAV1"));
+        writer.Write(Encoding.ASCII.GetBytes("ETS2NAV2"));
         writer.Write(0u);
         uint count = 0;
         int roads = 0, prefabs = 0, skipped = 0;
@@ -76,6 +76,7 @@ static void WriteLane(BinaryWriter writer, Lane lane)
 {
     writer.Write(lane.From);
     writer.Write(lane.To);
+    writer.Write(lane.Road);
     writer.Write((uint)lane.Points.Length);
     foreach (var point in lane.Points)
     {
@@ -109,7 +110,7 @@ internal sealed class NavigationMap : Map
     }
 }
 
-internal record Lane(ulong From, ulong To, Vector3[] Points);
+internal record Lane(ulong From, ulong To, Vector3[] Points, bool Road = true);
 internal record LocalLane(int From, int To, Vector3[] Points);
 
 internal sealed class Definitions
@@ -266,7 +267,7 @@ internal sealed class Definitions
             ulong from = prefab.Nodes[MapNode(path.From)].Uid;
             ulong to = prefab.Nodes[MapNode(path.To)].Uid;
             var points = path.Points.Select(p => worldOrigin + Vector3.Transform(p - origin.Position, rotation)).ToArray();
-            yield return new Lane(from, to, points);
+            yield return new Lane(from, to, points, false);
         }
     }
 

@@ -19,7 +19,7 @@ static bool near(float a, float b) { return std::abs(a - b) < 0.01f; }
 int main(int argc, char** argv) {
     // Optional replay of a locally recorded navigation buffer against a map
     // cache. This runs the same path matcher the DLL uses at runtime.
-    if (argc == 8) {
+    if (argc >= 8 && argc <= 10) {
         struct Entry { NodeId uid; float distance, time; };
         static_assert(sizeof(Entry) == 16);
         std::ifstream input(argv[2], std::ios::binary);
@@ -29,11 +29,15 @@ int main(int argc, char** argv) {
             if (entry.uid && (route.empty() || route.back() != entry.uid)) route.push_back(entry.uid);
         const auto map = MapGraph::load(argv[1]);
         const Pose pose{{std::stof(argv[3]), std::stof(argv[4]), std::stof(argv[5])},
-                        {std::stof(argv[6]), 0, std::stof(argv[7])}};
-        const auto path = build_trace(map, route, pose, 150);
+                        {std::stof(argv[6]), 0, std::stof(argv[7])},
+                        argc >= 9 ? std::stof(argv[8]) : 15.0f};
+        std::vector<LaneChange> maneuvers;
+        const float horizon = argc == 10 ? std::stof(argv[9]) : 150.0f;
+        const auto path = build_trace(map, route, pose, horizon, {}, &maneuvers);
         require(path.size() >= 2, "recorded game route must have a forward path");
         const auto pieces = ribbon_segments(path);
-        require(pieces.size() >= 150, "recorded open-road route should fill the 150 m lookahead through lane transitions");
+        require(pieces.size() >= static_cast<std::size_t>(horizon),
+                "recorded open-road route should fill the lookahead through lane transitions");
         const auto dx = path.front().x - pose.position.x;
         const auto dy = path.front().y - pose.position.y;
         const auto dz = path.front().z - pose.position.z;
@@ -44,6 +48,9 @@ int main(int argc, char** argv) {
                   << " path points, " << pieces.size() << " ribbon segments\n";
         std::cout << "Trace starts at " << path.front().x << ',' << path.front().y << ',' << path.front().z
                   << " and ends at " << path.back().x << ',' << path.back().y << ',' << path.back().z << '\n';
+        for (const auto& maneuver : maneuvers)
+            std::cout << "Lane change from " << maneuver.start.x << ',' << maneuver.start.y << ',' << maneuver.start.z
+                      << " to " << maneuver.end.x << ',' << maneuver.end.y << ',' << maneuver.end.z << '\n';
         return 0;
     }
     MapGraph map;
@@ -75,6 +82,20 @@ int main(int argc, char** argv) {
             "consecutive segments meet edge-to-edge without overlap");
     for (const auto& s : segments)
         require(s.band == SegmentBand::blue, "straight road uses Forza cruise blue band");
+
+    const Point custom_road[] = {{0, 0, 0}, {0, 0, 12}};
+    DrivingLine custom_line;
+    custom_line.arrow_length_m = 1.35f;
+    custom_line.arrow_interval_m = 2.0f;
+    const auto custom_arrows = ribbon_segments(custom_road, 0.0f, {}, custom_line);
+    require(custom_arrows.size() == 6 && near(custom_arrows[0].end.z, 1.5f) &&
+            near(custom_arrows[1].start.z, 2.0f), "custom arrow length and interval are independent");
+    RibbonSmoother custom_smoother;
+    custom_smoother.update(custom_road, 0.016f, custom_line.arrow_interval_m);
+    const Point moved_road[] = {{0, 0, 0.35f}, {0, 0, 12.35f}};
+    const auto moved_custom = custom_smoother.update(moved_road, 0.016f, custom_line.arrow_interval_m);
+    const auto anchored = ribbon_segments(moved_custom, custom_smoother.phase(), {}, custom_line);
+    require(!anchored.empty() && near(anchored[0].start.z, 2.0f), "custom interval remains world anchored");
 
     // World-anchored phase-locking: advancing the path start keeps arrows stationary on the road.
     RibbonSmoother smoother;
@@ -145,5 +166,103 @@ int main(int argc, char** argv) {
     require(!centered.empty() && near(centered.front().x, 0), "minor drift across a lane midpoint should retain the selected lane");
     const auto changed = build_trace(parallel, straight, {{4, 0, 20}, {0, 0, 1}}, 50, previous);
     require(!changed.empty() && near(changed.front().x, 4), "a completed lane change should move the trace to the new lane");
+    MapGraph exit;
+    exit.add({10, 11, {{0, 0, 0}, {0, 0, 100}}});
+    exit.add({10, 11, {{4, 0, 0}, {4, 0, 100}}});
+    exit.add({11, 12, {{0, 0, 100}, {0, 0, 200}}});
+    exit.add({11, 12, {{4, 0, 100}, {4, 0, 200}}});
+    exit.add({12, 13, {{4, 0, 200}, {8, 0, 220}, {30, 0, 240}}});
+    const NodeId exit_route[] = {10, 11, 12, 13};
+    std::vector<LaneChange> changes;
+    MapGraph highway;
+    for (float x : {0.f, 4.f})
+        highway.add({10, 11, {{x, 0, 0}, {x, 0, 400}}});
+    highway.add({11, 12, {{4, 0, 400}, {25, 0, 440}}, false});
+    const NodeId highway_route[] = {10, 11, 12};
+    const auto preview = build_trace(highway, highway_route, {{0, 0, 100}, {0, 0, 1}, 8}, 150, {}, &changes);
+    require(changes.size() == 1 && near(changes.front().start.z, 201) &&
+            std::abs(preview.back().x - 2) < 0.01f, "preview a diagonal 200 m before an offscreen exit");
+    const auto preview_changes = changes;
+    const auto forecast = build_trace(exit, exit_route, {{0, 0, 80}, {0, 0, 1}}, 180, {}, &changes);
+    bool early_shift = false, settled = false;
+    for (const auto& p : forecast) {
+        if (p.z < 155 && p.x > 0.5f && p.x < 3.5f) early_shift = true;
+        if (p.z > 175 && p.z < 195 && near(p.x, 4)) settled = true;
+    }
+    require(early_shift && settled, "exit preview must shift gradually across road edges and settle before the junction");
+    require(changes.size() == 1, "one connected lane change produces one advance cue");
+    const auto marked = ribbon_segments(preview, 0.0f, preview_changes);
+    bool advance_cue = false;
+    for (const auto& segment : marked)
+        if (segment.band == SegmentBand::green && segment.start.z < preview_changes.front().start.z)
+            advance_cue = true;
+    require(advance_cue, "green guidance precedes the lane change");
+    std::vector<LaneChange> fast_changes, slow_changes;
+    build_trace(highway, highway_route, {{0, 0, 40}, {0, 0, 1}, 25}, 300, {}, &fast_changes);
+    build_trace(highway, highway_route, {{0, 0, 40}, {0, 0, 1}, 8}, 300, {}, &slow_changes);
+    require(fast_changes.size() == 1 && slow_changes.size() == 1 &&
+            fast_changes.front().start.z + 30 < slow_changes.front().start.z,
+            "highway speed begins lane changes earlier than urban speed");
+    const auto diagonal = build_trace(highway, highway_route, {{0, 0, 40}, {0, 0, 1}, 8}, 320, {}, &changes, {300, 80});
+    require(changes.size() == 1 && near(changes.front().end.z, 180) && near(diagonal[80].x, 1),
+            "custom lead and length give a quarter-lane offset after 20 of 80 meters");
+    const auto underway = build_trace(highway, highway_route, {{3, 0, 160}, {0, 0, 1}, 8}, 200, std::span(diagonal).subspan(119), &changes, {300, 80});
+    require(near(underway.front().x, 3) && changes.size() == 1 && near(changes.front().end.z, 180),
+            "crossing the lane midpoint must preserve the rest of the diagonal");
+    MapGraph bend;
+    for (float x : {0.f, 4.f, 8.f})
+        bend.add({10, 11, {{x, 0, 0}, {x, 0, 100}, {x + 20, 0, 200}, {x + 20, 0, 300}}});
+    bend.add({11, 12, {{28, 0, 300}, {60, 0, 310}}, false});
+    const auto curved = build_trace(bend, highway_route, {{0, 0, 10}, {0, 0, 1}, 10}, 320, {}, &changes);
+    require(changes.size() == 1 && changes.front().start.z < 105 && changes.front().end.z < 205,
+            "a two-lane turn uses one diagonal before the intersection");
+    for (const auto& p : curved)
+        if (p.z >= 100 && p.z <= 200)
+            require(p.x >= (p.z - 100) / 5 - 0.01f && p.x <= (p.z - 100) / 5 + 8.01f,
+                    "the diagonal follows the bend between the outer lanes");
+    const auto late = build_trace(exit, exit_route, {{0, 0, 175}, {0, 0, 1}, 25}, 100);
+    require(!late.empty() && near(late.front().x, 0),
+            "a missed planned shift must still begin in the truck's actual lane");
+    MapGraph prefab;
+    prefab.add({20, 21, {{0, 0, 0}, {0, 0, 100}}, false});
+    prefab.add({20, 21, {{4, 0, 0}, {4, 0, 100}}, false});
+    prefab.add({21, 22, {{4, 0, 100}, {4, 0, 150}}, false});
+    const NodeId prefab_route[] = {20, 21, 22};
+    build_trace(prefab, prefab_route, {{0, 0, 20}, {0, 0, 1}}, 150, {}, &changes);
+    require(changes.empty(), "parallel prefab curves must not be treated as lane-change corridors");
+    // ETS2 exports a late merge as a fully connected prefab curve. The
+    // driver should use the through lane before reaching the prefab.
+    MapGraph merge;
+    merge.add({30, 31, {{0, 0, 0}, {0, 0, 150}}});
+    merge.add({30, 31, {{4.5f, 0, 0}, {4.5f, 0, 150}}});
+    merge.add({31, 32, {{0, 0, 150}, {0, 0, 210}}, false});
+    merge.add({31, 32, {{4.5f, 0, 150}, {4.5f, 0, 190}, {2.25f, 0, 200}, {0, 0, 210}, {0, 0, 211}}, false});
+    merge.add({32, 33, {{0, 0, 210}, {0, 0, 320}}});
+    const NodeId merge_route[] = {30, 31, 32, 33};
+    const auto merge_trace = build_trace(merge, merge_route, {{4.5f, 0, 10}, {0, 0, 1}, 25}, 300, {}, &changes);
+    require(changes.size() == 1 && changes.front().start.z < 80 && changes.front().end.z < 140,
+            "a fully connected prefab merge must be anticipated on the approach road");
+    bool through_lane = false;
+    for (const auto& p : merge_trace)
+        if (p.z >= 135 && p.z < 150 && near(p.x, 0)) through_lane = true;
+    require(through_lane, "merge path must occupy the through lane before the prefab begins");
+    // A short road between two prefabs is too late to prepare for the second
+    // prefab's required merge. The route must select its lane before the first.
+    MapGraph interchange;
+    for (float x : {0.0f, 4.5f}) {
+        interchange.add({40, 41, {{x, 0, 0}, {x, 0, 250}}});
+        interchange.add({41, 42, {{x, 0, 250}, {x, 0, 290}}, false});
+        interchange.add({42, 43, {{x, 0, 290}, {x, 0, 310}}});
+    }
+    interchange.add({43, 44, {{0, 0, 310}, {0, 0, 370}}, false});
+    interchange.add({43, 44, {{4.5f, 0, 310}, {4.5f, 0, 350}, {0, 0, 365}, {0, 0, 370}}, false});
+    interchange.add({44, 45, {{0, 0, 370}, {0, 0, 450}}});
+    const NodeId interchange_route[] = {40, 41, 42, 43, 44, 45};
+    build_trace(interchange, interchange_route, {{4.5f, 0, 40}, {0, 0, 1}, 25}, 400, {}, &changes);
+    require(changes.size() == 1 && changes.front().end.z < 250,
+            "lane selection must propagate through a junction to an earlier approach road");
+    const NodeId keep_lane[] = {10, 11, 12};
+    build_trace(exit, keep_lane, {{0, 0, 80}, {0, 0, 1}}, 180, forecast, &changes);
+    require(changes.empty(), "rerouting to an unrestricted road cancels the planned maneuver");
     std::cout << "Route and ribbon tests passed\n";
 }

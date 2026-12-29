@@ -1,3 +1,5 @@
+param([switch] $SkipZip)
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $package = Join-Path $root 'build/package'
@@ -54,6 +56,7 @@ https://github.com/ETS2LA/TruckLib
 https://gitlab.com/ETS2LA/ets2la_plugin
 '@ | Set-Content -LiteralPath (Join-Path $package 'README.txt') -Encoding utf8
 
+if ($SkipZip) { return }
 $zip = Join-Path $root 'build/ETS2-SatNav-0.1.zip'
 Compress-Archive -Path (Join-Path $package '*') -DestinationPath $zip -Force
 Get-Item -LiteralPath $zip | Select-Object FullName,Length

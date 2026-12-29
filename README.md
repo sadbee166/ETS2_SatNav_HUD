@@ -4,6 +4,44 @@ The first prototype renders a road-aligned SatNav driving ribbon inside the ETS2
 
 The current testing target is ETS2 1.62.4.2, Windows x64, DirectX 11 and the driver's seat view. See [PLAN.md](PLAN.md) for milestones and acceptance criteria.
 
+## HUD attitude display
+
+Edit `Documents\Euro Truck Simulator 2\ets2_satnav.ini` to toggle each attitude element independently. Changes reload while driving. Use `1` to show an element or `0` to hide it.
+
+```ini
+[hud]
+show_roll = 1
+show_pitch = 1
+show_heading = 1
+show_flight_path_marker = 1
+show_boresight = 1
+show_combiner_brackets = 1
+```
+
+`show_roll` controls the bank scale and pointer. `show_pitch` controls the artificial horizon and pitch ladder. `show_heading` controls the compass tape and digital heading.
+
+## Driving line
+
+In the HUD build, edit `Documents\Euro Truck Simulator 2\ets2_satnav.ini`. The plugin fills in missing settings on load and checks for edits while driving.
+
+```ini
+[driving_line]
+lead_distance_m = 200
+lane_change_distance_m = 100
+arrow_length_m = 0.90
+arrow_interval_m = 1.00
+```
+
+Use positive distances in meters. The diagonal starts at least ten seconds of travel before the exit, or at the configured lead distance if that is farther. The lead is always at least the length of the diagonal. At 90 km/h the defaults start the shift 250 m before the exit and finish it 150 m before the exit.
+
+Arrow length presets (meters) are `0.45`, `0.90`, `1.35`, and `1.80`. The arrow placement interval is adjustable in meters (minimum `0.50`). Choose an interval at least as large as the arrow length to avoid overlapping arrows. Both settings reload while driving.
+
+The line follows the road through a single diagonal, even across multiple lanes. Short approaches compress the maneuver to fit the available parallel lanes. Junctions without a mapped lane change follow the mapped turn.
+
+## One-click deployment
+
+Close ETS2 and double-click [Deploy.cmd](Deploy.cmd) for routine updates. Use [Deploy-Full.cmd](Deploy-Full.cmd) after map, DLC or game changes to rebuild the navigation cache. Both build, test, install and verify the mod. See [deployment setup and target paths](DEPLOYMENT.md#one-click-deployment).
+
 ## Build and setup
 
 Requirements for development and installation are Visual Studio C++ and CMake, .NET 10, Python 3, and ETS2. Dependencies are pinned to the source revisions used for this prototype:

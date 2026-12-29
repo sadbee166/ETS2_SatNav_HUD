@@ -1,8 +1,8 @@
-"""Build the SatNav Forza-styled arrow-stack model package (build/ets2_satnav.scs).
+"""Build the SatNav Forza-styled arrow model package (build/ets2_satnav.scs).
 
-Generates flat top-quad Prism3D ribbon pieces (1.1 m wide x 1.0 m long) for all
+Generates flat top-quad Prism3D arrow pieces (1.1 m wide, four lengths) for all
 four renderer bands (blue/cruise, green/gentle, yellow/caution, red/braking)
-with 256x256 mipmapped A8R8G8B8 Forza chevron-stack textures.
+with 256x256 mipmapped A8R8G8B8 Forza chevron textures.
 """
 from pathlib import Path
 import struct
@@ -19,8 +19,9 @@ from make_assets import make_material, make_pmd, make_pmg as base_make_pmg
 
 TEX_SIZE = 256
 HALF_WIDTH = 0.55   # 1.10 m total width
-HALF_LENGTH = 0.50  # 1.00 m segment length (matches non-overlapping 1.0 m spacing)
+HALF_LENGTH = 0.50  # default 1.00 m model for a 0.90 m arrow
 BOUND_RADIUS = 0.80
+MODEL_LENGTHS = (0.5, 1.0, 1.5, 2.0)
 
 # (body_rgb, core_rgb, rim_rgb) in sRGB 0..255
 BAND_PALETTES = {
@@ -31,8 +32,8 @@ BAND_PALETTES = {
 }
 
 
-def render_forza_arrow_stack(body_rgb, core_rgb, rim_rgb, size=TEX_SIZE):
-    """Render a 2-chevron Forza-style forward-pointing arrow stack (RGBA uint8).
+def render_forza_arrow(body_rgb, core_rgb, rim_rgb, size=TEX_SIZE):
+    """Render a single Forza-style forward-pointing arrow (RGBA uint8).
 
     UV orientation after make_flat_pmg():
       row 0 (V = 0.0) -> +Z (forward along route)
@@ -47,37 +48,24 @@ def render_forza_arrow_stack(body_rgb, core_rgb, rim_rgb, size=TEX_SIZE):
 
     dx = np.abs(uu - 0.5)
 
-    # Two identically pitched chevrons per 1.0 m tile (pitch = 0.50 m) so the
-    # arrow stack tiles seamlessly across consecutive 1.0 m pieces.
+    # Double the original chevron's longitudinal proportions within one tile.
     wing_half = 0.415
-    slope = 0.205 / wing_half  # V drop from center apex to outer wing tip
-    stroke = 0.235             # Vertical thickness of each chevron band
+    slope = 0.410 / wing_half  # V drop from center apex to outer wing tip
+    stroke = 0.470             # Vertical thickness of each chevron band
     wing_fade = 0.012
     edge_aa = 1.5 / n
 
-    # Compute signed distance (in V-equivalent units) to the closest of the two chevrons.
     # Negative inside the chevron body, positive outside.
-    sdf = np.full((n, n), 1.0, dtype=np.float32)
-    spine_t = np.zeros((n, n), dtype=np.float32)  # 0 at leading edge, 1 at trailing edge
-
-    for apex_v in (0.032, 0.532):
-        v_lead = apex_v + slope * dx
-        v_trail = v_lead + stroke
-
-        # Distance outside leading/trailing sloped edges (normalized to Euclidean units)
-        inv_norm = 1.0 / np.sqrt(1.0 + slope * slope)
-        d_lead = (v_lead - vv) * inv_norm
-        d_trail = (vv - v_trail) * inv_norm
-        # Wing outer vertical bevel clip
-        d_wing = dx - wing_half
-        # Soft bevel on the sharp tip so apex looks cleanly machined
-        d_tip = (apex_v + 0.008) - vv
-
-        d_chev = np.maximum(np.maximum(d_lead, d_trail), np.maximum(d_wing, d_tip))
-        closer = d_chev < sdf
-        sdf = np.where(closer, d_chev, sdf)
-        local_t = np.clip((vv - v_lead) / stroke, 0.0, 1.0)
-        spine_t = np.where(closer, local_t, spine_t)
+    apex_v = 0.064
+    v_lead = apex_v + slope * dx
+    v_trail = v_lead + stroke
+    inv_norm = 1.0 / np.sqrt(1.0 + slope * slope)
+    d_lead = (v_lead - vv) * inv_norm
+    d_trail = (vv - v_trail) * inv_norm
+    d_wing = dx - wing_half
+    d_tip = (apex_v + 0.016) - vv
+    sdf = np.maximum(np.maximum(d_lead, d_trail), np.maximum(d_wing, d_tip))
+    spine_t = np.clip((vv - v_lead) / stroke, 0.0, 1.0)
 
     # Dark contrast rim sits just around the chevron silhouette for sunlit asphalt readability.
     rim_width = 0.015
@@ -263,12 +251,14 @@ def build_package(output_path=None, preview_path=None):
     output = Path(output_path) if output_path else ROOT / "build/ets2_satnav.scs"
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    pmg = make_flat_arrow_pmg()
+    pmgs = [make_flat_arrow_pmg(half_length=length / 2,
+                                radius=(HALF_WIDTH**2 + (length / 2)**2)**0.5 + 0.06)
+            for length in MODEL_LENGTHS]
     files = {}
     band_rgba = {}
     for band, (body, core, rim) in BAND_PALETTES.items():
         model = f"/model/rto_guides/line_{band}"
-        rgba = render_forza_arrow_stack(body, core, rim)
+        rgba = render_forza_arrow(body, core, rim)
         band_rgba[band] = rgba
         files[model + ".dds"] = encode_dds_a8r8g8b8(rgba)
         files[model + ".tobj"] = make_mipmapped_tobj(model + ".dds")
@@ -276,8 +266,10 @@ def build_package(output_path=None, preview_path=None):
         files[model + ".mat"] = make_material(
             (255, 255, 255), model + ".tobj", (1.8, 200.0), "eut2.dif.lum.over"
         )
-        files[model + ".pmd"] = make_pmd(model + ".mat")
-        files[model + ".pmg"] = pmg
+        for i, pmg in enumerate(pmgs):
+            variant = f"{model}_{i + 1}"
+            files[variant + ".pmd"] = make_pmd(model + ".mat")
+            files[variant + ".pmg"] = pmg
 
     files["/manifest.sii"] = (
         b'SiiNunit\n{\nmod_package : .satnav {\n package_version: "0.2"\n'
@@ -285,7 +277,7 @@ def build_package(output_path=None, preview_path=None):
         b' category[]: "interior"\n description_file: "description.txt"\n}\n}\n'
     )
     files["/description.txt"] = (
-        b"In-world Forza-styled SatNav arrow-stack navigation ribbon. Requires the ETS2 SatNav plugin.\n"
+        b"In-world Forza-styled SatNav arrow navigation ribbon. Requires the ETS2 SatNav plugin.\n"
         b"Model geometry derived from the MIT-licensed Reverse Posture Assistant and Backing & Lane Prediction projects.\n"
     )
 

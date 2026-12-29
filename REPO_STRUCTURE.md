@@ -4,16 +4,21 @@ Quick navigation reference for `ETS2_GPS_HUD`.
 
 ```text
 ETS2_GPS_HUD/
+├── Deploy.cmd                  # Routine deployment with navigation cache reuse
+├── Deploy-Full.cmd             # Deployment with a fresh map export
 ├── CMakeLists.txt              # Root build: satnav_core, ets2_satnav, hud_core/hud_dx11/hud_preview (SATNAV_BUILD_HUD=ON)
 ├── PLAN.md                     # Main Objective 1 plan (in-world SatNav driving trace)
 ├── HUD_PLAN.md                 # Objective 2 plan (aircraft-inspired racing windscreen HUD, opted in)
 ├── ETS2LA_REFERENCE.md         # Notes on ETS2LA SDK shared memory and reference sources
 ├── REPO_STRUCTURE.md           # This file
 ├── src/
-│   ├── route/                  # Active: route matching, lane selection, 3D ribbon sampling
+│   ├── route/                  # Active: route matching, distance- and speed-based diagonal lane changes, 3D ribbon sampling
 │   ├── plugin/                 # Active: ets2_satnav.dll SCS plugin lifecycle, Prism3D trace hook & HUD opt-in
+│   │   ├── world_lines.cpp     # Adapted native renderer with packaged arrow length presets
+│   │   └── satnav_world_lines.hpp # Preset selection interface
 │   └── hud/                    # Active (opted in): aircraft-racing windscreen HUD module
-│       ├── hud_types.hpp       # TelemetrySnapshot, CameraSnapshot, WindscreenMount, math types
+│       ├── hud_types.hpp       # TelemetrySnapshot, CameraSnapshot, WindscreenMount, HudPalette, math types
+│       ├── hud_config.*        # ets2_satnav.ini parser/formatter/loader for [driving_line], HUD placement, scale, toggle and [hud.colors]
 │       ├── windscreen_math.*   # 3D cab-anchored quad projection & Local\ETS2LACameraProps decoder
 │       ├── hud_model.*         # Deterministic speed/heading tapes, pitch ladder, shift lights, G-force, nav formatting
 │       ├── hud_painter.*       # Dear ImGui ImDrawList avionics + racing dashboard renderer (1280x720)
@@ -22,13 +27,15 @@ ETS2_GPS_HUD/
 │       └── scs_telemetry_collector.*  # Ready-to-wire SCS Telemetry channel & truck config binder
 ├── tests/
 │   ├── route_tests.cpp         # Active SatNav route tests (ctest: route_trace)
-│   └── hud_tests.cpp           # Standby HUD unit tests (ctest: hud_core_tests, requires SATNAV_BUILD_HUD=ON)
+│   ├── hud_tests.cpp           # HUD core/math unit tests (ctest: hud_core_tests, requires SATNAV_BUILD_HUD=ON)
+│   └── hud_dx11_tests.cpp      # WARP DX11 dual-RTV / HDR10 renderer tests (ctest: hud_dx11_tests)
 ├── tools/
+│   ├── deploy.ps1              # Launcher defaults and build/install sequence
 │   ├── build.ps1               # Active SatNav build & test pipeline (untouched by HUD module)
 │   ├── build_hud.ps1           # Dedicated build & test script for standby HUD module
 │   ├── install.ps1             # ETS2 plugin + map cache + .scs installer
 │   ├── make_assets.py          # SatNav ribbon .scs generator
-│   ├── MapPrep/                # C# (.NET 10) TruckLib map geometry exporter
+│   ├── MapPrep/                # C# (.NET 10) TruckLib map geometry exporter (road/prefab lane metadata)
 │   └── hud_preview/            # Standalone Win32 + DX11 desktop HUD previewer (hud_preview.exe)
 ├── third_party/
 │   ├── BackingLanePrediction/  # MIT Prism3D world renderer, MinHook, SCS Telemetry SDK

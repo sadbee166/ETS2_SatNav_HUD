@@ -21,15 +21,26 @@ struct alignas(16) QuadConstants {
     float opacity;
     float texel_x;
     float texel_y;
-    float pad;
+    std::uint32_t color_space_mode; // 0 = SDR, 1 = HDR10/PQ (BT.2020), 2 = scRGB linear
 };
+
+std::uint32_t classify_color_space(DXGI_COLOR_SPACE_TYPE color_space) {
+    if (color_space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ||
+        color_space == DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020) {
+        return 1u;
+    }
+    if (color_space == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709) {
+        return 2u;
+    }
+    return 0u;
+}
 
 constexpr const char* kQuadShaderSource = R"(
 cbuffer HudParams : register(b0) {
     float opacity;
     float texel_x;
     float texel_y;
-    float pad;
+    uint color_space_mode;
 };
 
 struct VSIn {
@@ -42,6 +53,11 @@ struct PSIn {
     float2 uv  : TEXCOORD0;
 };
 
+struct PSOutCoverage {
+    float4 color    : SV_Target0;
+    float4 coverage : SV_Target1;
+};
+
 PSIn vs_main(VSIn input) {
     PSIn o;
     o.pos = input.clip_pos;
@@ -52,19 +68,85 @@ PSIn vs_main(VSIn input) {
 Texture2D hud_tex : register(t0);
 SamplerState hud_samp : register(s0);
 
-float4 ps_main(PSIn input) : SV_TARGET {
-    float4 c = hud_tex.Sample(hud_samp, input.uv);
+float3 srgb_to_linear(float3 c) {
+    float3 lo = c / 12.92;
+    float3 hi = pow(max((c + 0.055) / 1.055, 0.0), 2.4);
+    return lerp(hi, lo, step(c, 0.04045));
+}
+
+float3 rec709_to_rec2020(float3 c) {
+    return float3(
+        dot(c, float3(0.6274040, 0.3292820, 0.0433136)),
+        dot(c, float3(0.0690970, 0.9195400, 0.0113612)),
+        dot(c, float3(0.0163916, 0.0880132, 0.8955950))
+    );
+}
+
+float3 linear_to_pq(float3 linear_rgb) {
+    static const float m1 = 0.1593017578125;
+    static const float m2 = 78.84375;
+    static const float c1 = 0.8359375;
+    static const float c2 = 18.8515625;
+    static const float c3 = 18.6875;
+    static const float hud_reference_white_nits = 203.0;
+    float3 y = max(linear_rgb, 0.0) * (hud_reference_white_nits / 10000.0);
+    float3 p = pow(y, m1);
+    return pow((c1 + c2 * p) / (1.0 + c3 * p), m2);
+}
+
+float4 eval_hud_pixel(float2 uv, bool fg_sharp) {
+    float4 c = hud_tex.Sample(hud_samp, uv);
+    if (fg_sharp) {
+        // Sharp dual-RTV FG path: omit the low-alpha phosphor halo and push
+        // solid symbology (242/255 = 0.949) to full opacity identically on
+        // SV_Target0 and SV_Target1 so DLSS-G does not bleed road motion
+        // through HUD strokes.
+        float a = saturate(c.a * 1.06);
+        if (color_space_mode == 0u) {
+            return float4(c.rgb * a, a);
+        }
+        float3 straight_lin = srgb_to_linear(c.rgb);
+        if (color_space_mode == 1u) {
+            float3 pq = linear_to_pq(rec709_to_rec2020(straight_lin));
+            return float4(pq * a, a);
+        }
+        return float4(straight_lin * (203.0 / 80.0) * a, a);
+    }
+
     // Subtle 4-tap combiner phosphor halo around bright avionics symbology
     float2 o = float2(texel_x, texel_y) * 1.8;
     float4 glow = 0.25 * (
-        hud_tex.Sample(hud_samp, input.uv + float2( o.x,  0.0)) +
-        hud_tex.Sample(hud_samp, input.uv + float2(-o.x,  0.0)) +
-        hud_tex.Sample(hud_samp, input.uv + float2( 0.0,  o.y)) +
-        hud_tex.Sample(hud_samp, input.uv + float2( 0.0, -o.y))
+        hud_tex.Sample(hud_samp, uv + float2( o.x,  0.0)) +
+        hud_tex.Sample(hud_samp, uv + float2(-o.x,  0.0)) +
+        hud_tex.Sample(hud_samp, uv + float2( 0.0,  o.y)) +
+        hud_tex.Sample(hud_samp, uv + float2( 0.0, -o.y))
     );
-    float3 rgb = c.rgb * c.a + glow.rgb * glow.a * 0.28;
-    float a = saturate(c.a + glow.a * 0.22) * opacity;
-    return float4(rgb * opacity, a);
+    float a_raw = saturate(c.a + glow.a * 0.22);
+    float a = a_raw * opacity;
+    if (color_space_mode == 0u) {
+        float3 rgb = c.rgb * c.a + glow.rgb * glow.a * 0.28;
+        return float4(rgb * opacity, a);
+    }
+    float3 linear_premul = srgb_to_linear(c.rgb) * c.a + srgb_to_linear(glow.rgb) * glow.a * 0.28;
+    if (color_space_mode == 1u) {
+        float3 straight_lin = a_raw > 1e-4 ? (linear_premul / a_raw) : float3(0.0, 0.0, 0.0);
+        float3 pq = linear_to_pq(rec709_to_rec2020(straight_lin));
+        return float4(pq * a, a);
+    }
+    // scRGB linear (1.0 == 80 nits, scale HUD white to 203 nits)
+    return float4(linear_premul * (203.0 / 80.0) * opacity, a);
+}
+
+float4 ps_main(PSIn input) : SV_TARGET {
+    return eval_hud_pixel(input.uv, false);
+}
+
+PSOutCoverage ps_main_coverage(PSIn input) {
+    float4 color = eval_hud_pixel(input.uv, true);
+    PSOutCoverage o;
+    o.color = color;
+    o.coverage = float4(0.0, 0.0, 0.0, color.a);
+    return o;
 }
 )";
 
@@ -211,11 +293,13 @@ void Dx11WindscreenRenderer::shutdown() {
     }
 
     cached_backbuffer_rtv_.Reset();
+    cached_backbuffer_.Reset();
     hud_srv_.Reset();
     hud_rtv_.Reset();
     hud_texture_.Reset();
     quad_vs_.Reset();
     quad_ps_.Reset();
+    quad_ps_coverage_.Reset();
     quad_layout_.Reset();
     quad_vb_.Reset();
     quad_cb_.Reset();
@@ -230,6 +314,7 @@ void Dx11WindscreenRenderer::shutdown() {
 
 void Dx11WindscreenRenderer::on_before_resize() {
     cached_backbuffer_rtv_.Reset();
+    cached_backbuffer_.Reset();
 }
 
 bool Dx11WindscreenRenderer::create_offscreen_target(std::string* error) {
@@ -253,7 +338,7 @@ bool Dx11WindscreenRenderer::create_offscreen_target(std::string* error) {
 }
 
 bool Dx11WindscreenRenderer::create_quad_pipeline(std::string* error) {
-    Microsoft::WRL::ComPtr<ID3DBlob> vs_blob, ps_blob, err_blob;
+    Microsoft::WRL::ComPtr<ID3DBlob> vs_blob, ps_blob, ps_cov_blob, err_blob;
     const std::size_t src_len = std::strlen(kQuadShaderSource);
 
     if (FAILED(D3DCompile(kQuadShaderSource, src_len, "hud_quad.hlsl", nullptr, nullptr,
@@ -266,8 +351,14 @@ bool Dx11WindscreenRenderer::create_quad_pipeline(std::string* error) {
         if (error) *error = err_blob ? static_cast<const char*>(err_blob->GetBufferPointer()) : "PS compile failed";
         return false;
     }
+    if (FAILED(D3DCompile(kQuadShaderSource, src_len, "hud_quad.hlsl", nullptr, nullptr,
+                          "ps_main_coverage", "ps_4_0", 0, 0, &ps_cov_blob, &err_blob))) {
+        if (error) *error = err_blob ? static_cast<const char*>(err_blob->GetBufferPointer()) : "PS coverage compile failed";
+        return false;
+    }
     if (FAILED(device_->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &quad_vs_)) ||
-        FAILED(device_->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nullptr, &quad_ps_))) {
+        FAILED(device_->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nullptr, &quad_ps_)) ||
+        FAILED(device_->CreatePixelShader(ps_cov_blob->GetBufferPointer(), ps_cov_blob->GetBufferSize(), nullptr, &quad_ps_coverage_))) {
         if (error) *error = "Failed to create HUD quad shaders";
         return false;
     }
@@ -309,6 +400,7 @@ bool Dx11WindscreenRenderer::create_quad_pipeline(std::string* error) {
     if (FAILED(device_->CreateSamplerState(&sd, &sampler_))) return false;
 
     D3D11_BLEND_DESC bd{};
+    bd.IndependentBlendEnable = TRUE;
     bd.RenderTarget[0].BlendEnable = TRUE;
     bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
     bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
@@ -317,6 +409,8 @@ bool Dx11WindscreenRenderer::create_quad_pipeline(std::string* error) {
     bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
     bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
     bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    bd.RenderTarget[1] = bd.RenderTarget[0];
+    bd.RenderTarget[1].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALPHA;
     if (FAILED(device_->CreateBlendState(&bd, &blend_state_))) return false;
 
     D3D11_RASTERIZER_DESC rd{};
@@ -338,7 +432,10 @@ bool Dx11WindscreenRenderer::render_to_rtv(ID3D11RenderTargetView* backbuffer_rt
                                            UINT width, UINT height,
                                            const HudFrameState& state,
                                            const ProjectedQuad& quad,
-                                           float opacity) {
+                                           float opacity,
+                                           ID3D11RenderTargetView* ui_coverage_rtv,
+                                           DXGI_COLOR_SPACE_TYPE color_space,
+                                           const HudPalette& palette) {
     if (!initialized_ || !backbuffer_rtv || !state.active || !quad.visible || width == 0 || height == 0) {
         return false;
     }
@@ -355,7 +452,7 @@ bool Dx11WindscreenRenderer::render_to_rtv(ID3D11RenderTargetView* backbuffer_rt
 
     ImGui_ImplDX11_NewFrame();
     ImGui::NewFrame();
-    paint_hud_canvas(ImGui::GetBackgroundDrawList(), state, fonts_);
+    paint_hud_canvas(ImGui::GetBackgroundDrawList(), state, fonts_, palette);
     ImGui::Render();
 
     const float clear_rgba[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -391,10 +488,16 @@ bool Dx11WindscreenRenderer::render_to_rtv(ID3D11RenderTargetView* backbuffer_rt
     c.opacity = std::clamp(opacity, 0.0f, 1.0f);
     c.texel_x = 1.0f / static_cast<float>(kHudCanvasWidth);
     c.texel_y = 1.0f / static_cast<float>(kHudCanvasHeight);
+    c.color_space_mode = classify_color_space(color_space);
     std::memcpy(mapped.pData, &c, sizeof(c));
     context_->Unmap(quad_cb_.Get(), 0);
 
-    context_->OMSetRenderTargets(1, &backbuffer_rtv, nullptr);
+    if (ui_coverage_rtv) {
+        ID3D11RenderTargetView* targets[2]{backbuffer_rtv, ui_coverage_rtv};
+        context_->OMSetRenderTargets(2, targets, nullptr);
+    } else {
+        context_->OMSetRenderTargets(1, &backbuffer_rtv, nullptr);
+    }
     D3D11_VIEWPORT screen_vp{};
     screen_vp.Width = static_cast<float>(width);
     screen_vp.Height = static_cast<float>(height);
@@ -415,7 +518,7 @@ bool Dx11WindscreenRenderer::render_to_rtv(ID3D11RenderTargetView* backbuffer_rt
 
     context_->VSSetShader(quad_vs_.Get(), nullptr, 0);
     context_->GSSetShader(nullptr, nullptr, 0);
-    context_->PSSetShader(quad_ps_.Get(), nullptr, 0);
+    context_->PSSetShader(ui_coverage_rtv ? quad_ps_coverage_.Get() : quad_ps_.Get(), nullptr, 0);
 
     ID3D11Buffer* cb = quad_cb_.Get();
     ID3D11ShaderResourceView* srv = hud_srv_.Get();
@@ -435,7 +538,10 @@ bool Dx11WindscreenRenderer::render_to_rtv(ID3D11RenderTargetView* backbuffer_rt
 bool Dx11WindscreenRenderer::render_to_swapchain(IDXGISwapChain* swap_chain,
                                                  const HudFrameState& state,
                                                  const ProjectedQuad& quad,
-                                                 float opacity, std::string* error) {
+                                                 float opacity, std::string* error,
+                                                 ID3D11RenderTargetView* ui_coverage_rtv,
+                                                 DXGI_COLOR_SPACE_TYPE color_space,
+                                                 const HudPalette& palette) {
     if (!swap_chain) return false;
 
     DXGI_SWAP_CHAIN_DESC desc{};
@@ -455,21 +561,30 @@ bool Dx11WindscreenRenderer::render_to_swapchain(IDXGISwapChain* swap_chain,
         if (!init(dev.Get(), ctx.Get(), error)) return false;
     }
 
-    if (!cached_backbuffer_rtv_) {
-        Microsoft::WRL::ComPtr<ID3D11Texture2D> backbuffer;
-        if (FAILED(swap_chain->GetBuffer(0, __uuidof(ID3D11Texture2D),
-                                         reinterpret_cast<void**>(backbuffer.GetAddressOf())))) {
-            if (error) *error = "Could not obtain HUD swapchain backbuffer";
-            return false;
-        }
+    UINT buffer_index = 0;
+    Microsoft::WRL::ComPtr<IDXGISwapChain3> swap_chain3;
+    if (SUCCEEDED(swap_chain->QueryInterface(__uuidof(IDXGISwapChain3),
+                                             reinterpret_cast<void**>(swap_chain3.GetAddressOf())))) {
+        buffer_index = swap_chain3->GetCurrentBackBufferIndex();
+    }
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> backbuffer;
+    if (FAILED(swap_chain->GetBuffer(buffer_index, __uuidof(ID3D11Texture2D),
+                                     reinterpret_cast<void**>(backbuffer.GetAddressOf())))) {
+        if (error) *error = "Could not obtain HUD swapchain backbuffer";
+        return false;
+    }
+    if (!cached_backbuffer_rtv_ || cached_backbuffer_.Get() != backbuffer.Get()) {
+        cached_backbuffer_rtv_.Reset();
+        cached_backbuffer_ = backbuffer;
         if (FAILED(device_->CreateRenderTargetView(backbuffer.Get(), nullptr, &cached_backbuffer_rtv_))) {
+            cached_backbuffer_.Reset();
             if (error) *error = "Could not create HUD backbuffer render target";
             return false;
         }
     }
 
     if (!render_to_rtv(cached_backbuffer_rtv_.Get(), desc.BufferDesc.Width, desc.BufferDesc.Height,
-                       state, quad, opacity)) {
+                       state, quad, opacity, ui_coverage_rtv, color_space, palette)) {
         if (error) *error = "HUD render pass failed";
         return false;
     }

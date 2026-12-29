@@ -49,6 +49,10 @@ public:
     void set_mount(const WindscreenMount& mount);
     WindscreenMount mount() const;
 
+    void set_palette(const HudPalette& palette);
+    HudPalette palette() const;
+    void set_visibility(const HudVisibility& visibility);
+
     using LogFn = void(*)(const char*);
     void set_logger(LogFn fn);
 

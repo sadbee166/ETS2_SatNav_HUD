@@ -1,9 +1,13 @@
+#include "hud/hud_config.hpp"
 #include "hud/hud_model.hpp"
 #include "hud/windscreen_math.hpp"
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <numbers>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -153,7 +157,8 @@ void test_windscreen_quad_projection_and_lhd_rhd() {
     mount.head_relative_offset = {0.0f, 0.0f, -0.95f};
     mount.pitch_rake_rad = 0.0f;
 
-    const auto q = hud::project_windscreen_quad(t, cam, mount);
+    hud::WindscreenProjector projector;
+    const auto q = projector.project(t, cam, mount);
     CHECK(q.visible);
     // Quad should be centered horizontally on screen (TL.x == -TR.x) and symmetric vertically.
     const float tl_x = q.clip_vertices[0].x / q.clip_vertices[0].w;
@@ -168,13 +173,13 @@ void test_windscreen_quad_projection_and_lhd_rhd() {
     // RHD truck: move both head_position and camera to +0.55 X; quad stays centered!
     t.head_position.x = 0.55f;
     cam.position.x = 0.55f;
-    const auto q_rhd = hud::project_windscreen_quad(t, cam, mount);
+    const auto q_rhd = projector.project(t, cam, mount);
     CHECK(q_rhd.visible);
     CHECK(near(q_rhd.clip_vertices[0].x / q_rhd.clip_vertices[0].w, tl_x, 1e-3f));
 
     // Look 180 deg backward: windscreen is behind camera -> culled.
     cam.rotation = hud::quat_from_euler_yxz(std::numbers::pi_v<float>, 0.0f, 0.0f);
-    const auto q_behind = hud::project_windscreen_quad(t, cam, mount);
+    const auto q_behind = projector.project(t, cam, mount);
     CHECK(!q_behind.visible);
 }
 
@@ -210,31 +215,450 @@ void test_decode_camera_props() {
 }
 
 void test_windscreen_uses_telemetry_truck_origin() {
-    // Stationary positions and rotations from the ETS2 1.62.4.2 HUD log.
-    // Cabin/head anchors approximate the driver eye measured by that camera.
+    // Stationary positions, rotations, and actual cabin/head anchors from the ETS2 1.62.4.2 HUD log.
     hud::TelemetrySnapshot t{};
-    t.truck_world_position = {-13950.361328f, 41.888245f, 37124.011719f};
-    t.cabin_position = {0.0f, 1.8f, -2.1f};
-    t.head_position = {-0.76f, 0.87f, 0.135f};
+    t.truck_world_position = {-13518.27f, 54.81f, 37114.85f};
+    t.cabin_position = {0.0f, 1.25f, -2.32f};
+    t.head_position = {-0.72f, 1.45f, 0.43f};
 
     hud::CameraSnapshot cam{};
     cam.valid = true;
-    cam.sector_x = -27;
-    cam.sector_z = 73;
-    cam.position = {-124.7f, 44.6f, -253.2f};
-    cam.rotation = {-0.79f, 0.05f, 0.60f, 0.04f};
-    cam.truck_position = {-13950.7f, 43.9f, 37124.1f};
-    cam.truck_rotation = {-0.80f, -0.01f, 0.61f, 0.0f};
+    cam.sector_x = -26;
+    cam.sector_z = 72;
+    cam.position = {-204.3f, 57.5f, 251.3f};
+    cam.rotation = {-0.49f, 0.03f, 0.87f, 0.06f};
+    cam.truck_position = {-13518.6f, 56.8f, 37114.7f};
+    cam.truck_rotation = {-0.49f, -0.01f, 0.87f, -0.01f};
     cam.projection = hud::make_perspective_rh_zo(60.0f * std::numbers::pi_v<float> / 180.0f,
                                                  16.0f / 9.0f, 0.05f, 500.0f);
 
-    const auto quad = hud::project_windscreen_quad(t, cam, {});
+    hud::WindscreenProjector projector;
+    const auto quad = projector.project(t, cam, {});
     CHECK(quad.visible);
     for (const auto& corner : quad.clip_vertices) {
         CHECK(corner.w > 0.5f && corner.w < 1.5f);
         CHECK(std::abs(corner.x / corner.w) < 1.0f);
         CHECK(std::abs(corner.y / corner.w) < 1.0f);
     }
+
+    // Translate the render-time camera and truck together while asynchronous SCS
+    // telemetry arrives with a later world position and live cabin suspension offsets.
+    cam.position.x += 10.0f;
+    cam.truck_position.x += 10.0f;
+    t.truck_world_position.x += 10.4f;
+    t.speed_mps = 20.0f;
+    t.cabin_offset = {0.03f, -0.04f, 0.02f};
+    t.cabin_pitch_rad = 0.05f;
+    t.cabin_roll_rad = -0.04f;
+    t.cabin_yaw_rad = 0.02f;
+    const auto moving = projector.project(t, cam, {});
+    CHECK(moving.visible);
+    for (std::size_t i = 0; i < quad.clip_vertices.size(); ++i) {
+        const auto& before = quad.clip_vertices[i];
+        const auto& after = moving.clip_vertices[i];
+        CHECK(near(before.x / before.w, after.x / after.w, 0.001f));
+        CHECK(near(before.y / before.w, after.y / after.w, 0.001f));
+        CHECK(near(before.w, after.w, 0.001f));
+    }
+}
+
+void test_windscreen_cab_projection() {
+    // Captured ETS2 cab model->view and unjittered model->clip matrices from fg_cab_vertex_constants.bin.
+    const float cab_view[16] = {
+        1.0f, -0.00246f, 0.00005f, 0.69241f,
+        0.00246f, 0.99777f, -0.06665f, -0.12335f,
+        0.00011f, 0.06665f, 0.99778f, -0.62763f,
+        0.0f, 0.0f, 0.0f, 1.0f
+    };
+    const float cab_clip[16] = {
+        0.62932f, -0.00154f, 0.00021f, 0.43564f,
+        0.00275f, 1.11632f, -0.07436f, -0.13814f,
+        0.0f, 0.00045f, 0.00670f, 0.09646f,
+        -0.00011f, -0.06665f, -0.99778f, 0.62763f
+    };
+
+    hud::TelemetrySnapshot t{};
+    t.truck_config_revision = 1;
+    hud::WindscreenMount mount{};
+    hud::WindscreenProjector projector;
+
+    const auto q = projector.project_cab(t, cab_view, cab_clip, mount);
+    CHECK(q.visible);
+    const float tl_x = q.clip_vertices[0].x / q.clip_vertices[0].w;
+    const float tr_x = q.clip_vertices[1].x / q.clip_vertices[1].w;
+    CHECK(near(tl_x, -tr_x, 0.01f));
+    CHECK(near(q.clip_vertices[0].w, 0.95f, 0.05f));
+
+    // Completely independent of SCS world coordinates and speed.
+    t.truck_world_position = {50000.0f, 100.0f, 50000.0f};
+    t.speed_mps = 40.0f;
+    const auto q_moved = projector.project_cab(t, cab_view, cab_clip, mount);
+    CHECK(q_moved.visible);
+    for (std::size_t i = 0; i < 4; ++i) {
+        CHECK(q_moved.clip_vertices[i].x == q.clip_vertices[i].x);
+        CHECK(q_moved.clip_vertices[i].y == q.clip_vertices[i].y);
+        CHECK(q_moved.clip_vertices[i].z == q.clip_vertices[i].z);
+        CHECK(q_moved.clip_vertices[i].w == q.clip_vertices[i].w);
+    }
+
+    // Yawing camera left by 25 deg around driver eye shifts quad right in NDC
+    // while keeping the calibrated eye anchor fixed.
+    const float angle = 25.0f * std::numbers::pi_v<float> / 180.0f;
+    const float c = std::cos(angle);
+    const float s = std::sin(angle);
+    // Eye in cab model space from cab_view: (-R^T * t)
+    const hud::Vec3 eye{
+        -(cab_view[0] * cab_view[3] + cab_view[4] * cab_view[7] + cab_view[8]  * cab_view[11]),
+        -(cab_view[1] * cab_view[3] + cab_view[5] * cab_view[7] + cab_view[9]  * cab_view[11]),
+        -(cab_view[2] * cab_view[3] + cab_view[6] * cab_view[7] + cab_view[10] * cab_view[11])
+    };
+    // Compose Ry(angle) * cab_view (left-multiply upper-left 3x3 rotation, recompute t = -R_yaw * eye).
+    float yaw_view[16]{};
+    float yaw_clip[16]{};
+    // Extract projection P from cab_clip * inverse(cab_view) isn't needed; apply Ry around eye directly.
+    const float proj_x = 0.62932f;
+    const float proj_y = 1.11881f;
+    auto make_yawed = [&](float cv[16], float cc[16]) {
+        // R_new = Ry(-angle) * R_old (camera yaws left by `angle`, so world shifts right in view space)
+        for (int col = 0; col < 3; ++col) {
+            const float x = cab_view[0 * 4 + col];
+            const float y = cab_view[1 * 4 + col];
+            const float z = cab_view[2 * 4 + col];
+            cv[0 * 4 + col] = c * x - s * z;
+            cv[1 * 4 + col] = y;
+            cv[2 * 4 + col] = s * x + c * z;
+        }
+        cv[3]  = -(cv[0] * eye.x + cv[1] * eye.y + cv[2]  * eye.z);
+        cv[7]  = -(cv[4] * eye.x + cv[5] * eye.y + cv[6]  * eye.z);
+        cv[11] = -(cv[8] * eye.x + cv[9] * eye.y + cv[10] * eye.z);
+        cv[15] = 1.0f;
+        for (int col = 0; col < 4; ++col) {
+            cc[0 * 4 + col] = proj_x * cv[0 * 4 + col];
+            cc[1 * 4 + col] = proj_y * cv[1 * 4 + col];
+            cc[2 * 4 + col] = -cv[2 * 4 + col];
+            cc[3 * 4 + col] = -cv[2 * 4 + col];
+        }
+    };
+    make_yawed(yaw_view, yaw_clip);
+    const auto q_yaw = projector.project_cab(t, yaw_view, yaw_clip, mount);
+    CHECK(q_yaw.visible);
+    CHECK((q_yaw.clip_vertices[0].x / q_yaw.clip_vertices[0].w) > tl_x + 0.1f);
+
+    // Config revision change recalibrates for RHD and re-centers horizontally.
+    t.truck_config_revision = 2;
+    const float rhd_view[16] = {
+        1.0f, -0.00246f, 0.00005f, -0.69241f,
+        0.00246f, 0.99777f, -0.06665f, -0.12335f,
+        0.00011f, 0.06665f, 0.99778f, -0.62763f,
+        0.0f, 0.0f, 0.0f, 1.0f
+    };
+    const float rhd_clip[16] = {
+        0.62932f, -0.00154f, 0.00021f, -0.43564f,
+        0.00275f, 1.11632f, -0.07436f, -0.13814f,
+        0.0f, 0.00045f, 0.00670f, 0.09646f,
+        -0.00011f, -0.06665f, -0.99778f, 0.62763f
+    };
+    const auto q_rhd = projector.project_cab(t, rhd_view, rhd_clip, mount);
+    CHECK(q_rhd.visible);
+    CHECK(near(q_rhd.clip_vertices[0].x / q_rhd.clip_vertices[0].w,
+               -(q_rhd.clip_vertices[1].x / q_rhd.clip_vertices[1].w), 0.01f));
+}
+
+void test_hud_config_parse_and_roundtrip() {
+    // Default mount conversion.
+    const hud::HudConfig def{};
+    const auto def_mount = def.to_mount();
+    CHECK(near(def_mount.width_m, 0.44f));
+    CHECK(near(def_mount.height_m, 0.2475f));
+    CHECK(near(def_mount.head_relative_offset.x, 0.0f));
+    CHECK(near(def_mount.head_relative_offset.y, -0.02f));
+    CHECK(near(def_mount.head_relative_offset.z, -0.95f));
+    CHECK(near(def_mount.pitch_rake_rad, -0.14f, 0.002f));
+    CHECK(near(def_mount.yaw_rad, 0.0f));
+    CHECK(near(def_mount.opacity, 0.92f));
+
+    const char* visibility_keys[] = {"show_roll", "show_pitch", "show_heading",
+        "show_flight_path_marker", "show_boresight", "show_combiner_brackets"};
+    for (const char* key : visibility_keys) {
+        CHECK(hud::format_hud_config(def).find(std::string(key) + " = 1") != std::string::npos);
+        std::string visibility_report;
+        const auto hidden = hud::parse_hud_config(std::string("[hud]\n") + key + " = 0\n", &visibility_report);
+        CHECK(visibility_report.empty());
+        const auto formatted = hud::format_hud_config(hidden);
+        for (const char* other : visibility_keys) {
+            CHECK(formatted.find(std::string(other) + (std::string_view(other) == key ? " = 0" : " = 1")) != std::string::npos);
+        }
+        CHECK(hud::format_hud_config(hud::parse_hud_config(formatted)) == formatted);
+    }
+
+    // Custom INI with comments, whitespace, mixed case, and an unknown key.
+    const std::string ini =
+        "; leading comment\n"
+        "# hash comment\n"
+        "[ HUD ]\n"
+        "  Enabled = 0\n"
+        "  scale = 1.50 # inline comment\n"
+        "  Offset_X_m = 0.12\n"
+        "  offset_y_m = 0.05 ; inline\n"
+        "  distance_m = 1.2\n"
+        "  pitch_deg = -12.5\n"
+        "  yaw_deg = 4.0\n"
+        "  opacity = 0.75\n"
+        "  bogus_key = 123\n";
+    std::string report;
+    const auto parsed = hud::parse_hud_config(ini, &report);
+    CHECK(!parsed.enabled);
+    CHECK(near(parsed.scale, 1.5f));
+    CHECK(near(parsed.offset_x_m, 0.12f));
+    CHECK(near(parsed.offset_y_m, 0.05f));
+    CHECK(near(parsed.distance_m, 1.2f));
+    CHECK(near(parsed.pitch_deg, -12.5f));
+    CHECK(near(parsed.yaw_deg, 4.0f));
+    CHECK(near(parsed.opacity, 0.75f));
+    CHECK(report.find("hud.bogus_key") != std::string::npos);
+
+    // Clamping out-of-range values.
+    const auto low = hud::parse_hud_config("[hud]\nscale = 0.01\ndistance_m = 0.05\n");
+    CHECK(near(low.scale, 0.25f));
+    CHECK(near(low.distance_m, 0.30f));
+
+    const auto high = hud::parse_hud_config("[hud]\nscale = 10.0\nopacity = 2.0\n");
+    CHECK(near(high.scale, 3.0f));
+    CHECK(near(high.opacity, 1.0f));
+
+    const auto line = hud::parse_hud_config("[driving_line]\nlead_distance_m=320\nlane_change_distance_m=75\narrow_length_m=1.35\narrow_interval_m=2.0\n");
+    const auto saved = hud::format_hud_config(line);
+    CHECK(saved.find("lead_distance_m = 320") != std::string::npos);
+    CHECK(saved.find("lane_change_distance_m = 75") != std::string::npos);
+    CHECK(near(line.driving_line.arrow_length_m, 1.35f));
+    CHECK(near(line.driving_line.arrow_interval_m, 2.0f));
+    const auto saved_line = hud::parse_hud_config(saved);
+    CHECK(near(saved_line.driving_line.arrow_length_m, 1.35f));
+    CHECK(near(saved_line.driving_line.arrow_interval_m, 2.0f));
+
+    // format_hud_config -> parse_hud_config round-trip.
+    const std::string formatted = hud::format_hud_config(parsed);
+    std::string rt_report;
+    const auto roundtrip = hud::parse_hud_config(formatted, &rt_report);
+    CHECK(rt_report.empty());
+    CHECK(roundtrip.enabled == parsed.enabled);
+    CHECK(near(roundtrip.scale, parsed.scale, 0.005f));
+    CHECK(near(roundtrip.offset_x_m, parsed.offset_x_m, 0.001f));
+    CHECK(near(roundtrip.offset_y_m, parsed.offset_y_m, 0.001f));
+    CHECK(near(roundtrip.distance_m, parsed.distance_m, 0.001f));
+    CHECK(near(roundtrip.pitch_deg, parsed.pitch_deg, 0.05f));
+    CHECK(near(roundtrip.yaw_deg, parsed.yaw_deg, 0.05f));
+    CHECK(near(roundtrip.opacity, parsed.opacity, 0.005f));
+
+    // load_hud_config creates default file when missing and reloads cleanly.
+    const auto tmp = std::filesystem::temp_directory_path() / "ets2_satnav_hud_config_test.ini";
+    std::error_code ec;
+    std::filesystem::remove(tmp, ec);
+    std::string load_report;
+    const auto created = hud::load_hud_config(tmp, &load_report);
+    CHECK(std::filesystem::exists(tmp));
+    CHECK(created.enabled);
+    CHECK(near(created.scale, 1.0f));
+    CHECK(load_report.find("wrote default") != std::string::npos);
+
+    const auto reloaded = hud::load_hud_config(tmp, &load_report);
+    CHECK(reloaded.enabled);
+    CHECK(near(reloaded.scale, 1.0f));
+    CHECK(near(reloaded.distance_m, 0.95f));
+    CHECK(load_report.find("loaded HUD config") != std::string::npos);
+    std::filesystem::remove(tmp, ec);
+}
+
+void test_hud_config_projection_scaling_and_offset() {
+    hud::TelemetrySnapshot t{};
+    t.cabin_position = {0.0f, 1.8f, -1.2f};
+    t.head_position = {-0.55f, 0.72f, 0.15f};
+
+    hud::CameraSnapshot cam{};
+    cam.valid = true;
+    cam.fov_deg = 60.0f;
+    cam.position = {-0.55f, 2.52f, -1.05f};
+    cam.rotation = {1.0f, 0.0f, 0.0f, 0.0f};
+    cam.projection = hud::make_perspective_rh_zo(60.0f * std::numbers::pi_v<float> / 180.0f,
+                                                 16.0f / 9.0f, 0.1f, 500.0f);
+    cam.truck_position = {0.0f, 0.0f, 0.0f};
+    cam.truck_rotation = {1.0f, 0.0f, 0.0f, 0.0f};
+
+    hud::HudConfig base{};
+    base.offset_y_m = 0.0f;
+    base.pitch_deg = 0.0f;
+
+    hud::HudConfig scaled = base;
+    scaled.scale = 1.5f;
+
+    hud::HudConfig shifted = base;
+    shifted.offset_x_m = 0.10f;
+    shifted.offset_y_m = 0.08f;
+
+    hud::WindscreenProjector projector;
+    const auto q_base = projector.project(t, cam, base.to_mount());
+    const auto q_scaled = projector.project(t, cam, scaled.to_mount());
+    const auto q_shifted = projector.project(t, cam, shifted.to_mount());
+    CHECK(q_base.visible && q_scaled.visible && q_shifted.visible);
+
+    auto ndc_bounds = [](const hud::ProjectedQuad& q) {
+        const float tl_x = q.clip_vertices[0].x / q.clip_vertices[0].w;
+        const float tr_x = q.clip_vertices[1].x / q.clip_vertices[1].w;
+        const float tl_y = q.clip_vertices[0].y / q.clip_vertices[0].w;
+        const float bl_y = q.clip_vertices[3].y / q.clip_vertices[3].w;
+        struct B { float w, h, cx, cy; };
+        return B{tr_x - tl_x, tl_y - bl_y, 0.5f * (tl_x + tr_x), 0.5f * (tl_y + bl_y)};
+    };
+
+    const auto b_base = ndc_bounds(q_base);
+    const auto b_scaled = ndc_bounds(q_scaled);
+    const auto b_shifted = ndc_bounds(q_shifted);
+
+    CHECK(near(b_scaled.w / b_base.w, 1.5f, 1e-3f));
+    CHECK(near(b_scaled.h / b_base.h, 1.5f, 1e-3f));
+    CHECK(b_shifted.cx > b_base.cx + 0.05f);
+    CHECK(b_shifted.cy > b_base.cy + 0.05f);
+}
+
+void test_hud_config_color_palette() {
+    auto rgb = [](int r, int g, int b) {
+        return hud::RgbColor{
+            static_cast<std::uint8_t>(r),
+            static_cast<std::uint8_t>(g),
+            static_cast<std::uint8_t>(b)
+        };
+    };
+
+    // Hex color parse/format helpers.
+    hud::RgbColor c{};
+    CHECK(hud::parse_hex_color("#40FFA8", c));
+    CHECK(c == rgb(64, 255, 168));
+    CHECK(hud::format_hex_color(c) == "#40FFA8");
+    CHECK(hud::parse_hex_color("0a1b2c", c));
+    CHECK(c == rgb(0x0A, 0x1B, 0x2C));
+    CHECK(!hud::parse_hex_color("#12345", c));
+    CHECK(!hud::parse_hex_color("#12345G", c));
+    CHECK(!hud::parse_hex_color("", c));
+
+    // Explicit [hud.colors] with #RRGGBB, RRGGBB, inline # and ; comments, and an invalid color.
+    const std::string ini =
+        "[hud]\n"
+        "scale = 1.25 # inline comment still works\n"
+        "[hud.colors]\n"
+        "primary = #FFAA00 # amber primary\n"
+        "primary_dim = cc8800 ; bare hex\n"
+        "accent = #00ccff\n"
+        "caution = #FFEE33\n"
+        "alert = #FF2211\n"
+        "flash = #FFFFFF\n"
+        "shadow = #100A00\n"
+        "glass_fill = #1A1204\n";
+    std::string report;
+    const auto parsed = hud::parse_hud_config(ini, &report);
+    CHECK(report.empty());
+    CHECK(near(parsed.scale, 1.25f));
+    CHECK(parsed.palette.primary == rgb(0xFF, 0xAA, 0x00));
+    CHECK(parsed.palette.primary_dim == rgb(0xCC, 0x88, 0x00));
+    CHECK(parsed.palette.accent == rgb(0x00, 0xCC, 0xFF));
+    CHECK(parsed.palette.caution == rgb(0xFF, 0xEE, 0x33));
+    CHECK(parsed.palette.alert == rgb(0xFF, 0x22, 0x11));
+    CHECK(parsed.palette.flash == rgb(0xFF, 0xFF, 0xFF));
+    CHECK(parsed.palette.shadow == rgb(0x10, 0x0A, 0x00));
+    CHECK(parsed.palette.glass_fill == rgb(0x1A, 0x12, 0x04));
+
+    // Lossless format -> parse round-trip of custom palette.
+    const std::string formatted = hud::format_hud_config(parsed);
+    std::string rt_report;
+    const auto roundtrip = hud::parse_hud_config(formatted, &rt_report);
+    CHECK(rt_report.empty());
+    CHECK(roundtrip.palette == parsed.palette);
+
+    // Invalid hex color keeps default and reports problem.
+    std::string bad_report;
+    const auto bad = hud::parse_hud_config("[hud.colors]\naccent = #ZZZZZZ\n", &bad_report);
+    CHECK(bad.palette.accent == hud::HudPalette{}.accent);
+    CHECK(bad_report.find("hud.colors.accent") != std::string::npos);
+
+    // Auto-tint derived tones when only primary is overridden.
+    const auto auto_tinted = hud::parse_hud_config("[hud.colors]\nprimary = #FFAA00\n");
+    CHECK(auto_tinted.palette.primary == rgb(0xFF, 0xAA, 0x00));
+    CHECK(auto_tinted.palette.primary_dim == rgb(204, 136, 0));
+    CHECK(auto_tinted.palette.shadow == rgb(15, 10, 0));
+    CHECK(auto_tinted.palette.glass_fill == rgb(23, 15, 0));
+    CHECK(auto_tinted.palette.accent == hud::HudPalette{}.accent);
+
+    // Explicit glass_fill overrides auto-tint while primary_dim/shadow still auto-tint.
+    const auto partial = hud::parse_hud_config(
+        "[hud.colors]\nprimary = #FFAA00\nglass_fill = #102030\n");
+    CHECK(partial.palette.primary_dim == rgb(204, 136, 0));
+    CHECK(partial.palette.shadow == rgb(15, 10, 0));
+    CHECK(partial.palette.glass_fill == rgb(0x10, 0x20, 0x30));
+
+    // Default primary keeps exact hand-tuned default tones.
+    const auto def_primary = hud::parse_hud_config("[hud.colors]\nprimary = #40FFA8\n");
+    CHECK(def_primary.palette == hud::HudPalette{});
+
+    // load_hud_config backfills missing keys into an older [hud]-only file while preserving values.
+    const auto tmp = std::filesystem::temp_directory_path() / "ets2_satnav_hud_complete_test.ini";
+    std::error_code ec;
+    std::filesystem::remove(tmp, ec);
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out << "[hud]\nenabled = 1\nscale = 2.00\noffset_x_m = 0.000\noffset_y_m = -0.05\n"
+               "distance_m = 0.950\npitch_deg = -8.0\nyaw_deg = 0.0\nopacity = 0.8\n";
+    }
+    std::string rep;
+    const auto completed = hud::load_hud_config(tmp, &rep);
+    CHECK(rep.find("completed HUD config") != std::string::npos);
+    CHECK(near(completed.scale, 2.0f));
+    CHECK(near(completed.offset_y_m, -0.05f));
+    CHECK(near(completed.opacity, 0.8f));
+    CHECK(completed.palette == hud::HudPalette{});
+    {
+        std::ifstream in(tmp);
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        CHECK(ss.str().find("[hud.colors]") != std::string::npos);
+        CHECK(ss.str().find("primary = #40FFA8") != std::string::npos);
+        CHECK(ss.str().find("show_roll = 1") != std::string::npos);
+        CHECK(ss.str().find("show_combiner_brackets = 1") != std::string::npos);
+    }
+
+    // Re-loading the now-complete file does NOT rewrite it.
+    const auto mtime_before = std::filesystem::last_write_time(tmp, ec);
+    const auto reloaded = hud::load_hud_config(tmp, &rep);
+    CHECK(rep.find("loaded HUD config from") != std::string::npos);
+    CHECK(std::filesystem::last_write_time(tmp, ec) == mtime_before);
+    CHECK(reloaded.palette == hud::HudPalette{});
+
+    // Partial file with only primary = #FFAA00 backfills auto-tinted derived tones.
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out << "[hud]\nscale = 1.50\n[hud.colors]\nprimary = #FFAA00\n";
+    }
+    const auto tinted = hud::load_hud_config(tmp, &rep);
+    CHECK(rep.find("completed HUD config") != std::string::npos);
+    CHECK(tinted.palette.primary == rgb(0xFF, 0xAA, 0x00));
+    CHECK(tinted.palette.primary_dim == rgb(204, 136, 0));
+    CHECK(tinted.palette.shadow == rgb(15, 10, 0));
+    CHECK(tinted.palette.glass_fill == rgb(23, 15, 0));
+
+    // File with an unknown/invalid entry is NOT overwritten on load.
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out << "[hud]\nscale = 1.50\nbogus = 1\n";
+    }
+    const auto untouched = hud::load_hud_config(tmp, &rep);
+    CHECK(rep.find("completed HUD config") == std::string::npos);
+    CHECK(rep.find("hud.bogus") != std::string::npos);
+    CHECK(near(untouched.scale, 1.50f));
+    {
+        std::ifstream in(tmp);
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        CHECK(ss.str().find("bogus = 1") != std::string::npos);
+    }
+    std::filesystem::remove(tmp, ec);
 }
 
 } // namespace
@@ -248,6 +672,10 @@ int main() {
     test_windscreen_quad_projection_and_lhd_rhd();
     test_decode_camera_props();
     test_windscreen_uses_telemetry_truck_origin();
+    test_windscreen_cab_projection();
+    test_hud_config_parse_and_roundtrip();
+    test_hud_config_projection_scaling_and_offset();
+    test_hud_config_color_palette();
 
     if (failures != 0) {
         std::cerr << failures << " HUD test assertion(s) failed.\n";

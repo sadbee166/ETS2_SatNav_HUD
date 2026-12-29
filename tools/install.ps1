@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)] [string] $GameRoot,
     [string] $DocumentsRoot = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Euro Truck Simulator 2'),
-    [string] $BundleRoot = $PSScriptRoot
+    [string] $BundleRoot = $PSScriptRoot,
+    [switch] $ReuseCache
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,8 +37,32 @@ if (Test-Path -LiteralPath $installedSdk) {
     Copy-Item -LiteralPath $producer -Destination $installedSdk
 }
 
-dotnet $mapPrep $GameRoot (Join-Path $cacheDir 'navigation.bin')
-if ($LASTEXITCODE) { throw 'Map preparation failed.' }
-Copy-Item -LiteralPath $native -Destination (Join-Path $plugins 'ets2_satnav.dll') -Force
-Copy-Item -LiteralPath $assets -Destination (Join-Path $modDir 'ets2_satnav.scs') -Force
+$cache = Join-Path $cacheDir 'navigation.bin'
+if ($ReuseCache -and (Test-Path -LiteralPath $cache -PathType Leaf)) {
+    Write-Host "Reusing $cache"
+} else {
+    Write-Host "Building $cache"
+    dotnet $mapPrep $GameRoot $cache
+    if ($LASTEXITCODE) { throw 'Map preparation failed.' }
+}
+
+$reader = [IO.BinaryReader]::new([IO.File]::OpenRead($cache))
+try {
+    if ([Text.Encoding]::ASCII.GetString($reader.ReadBytes(8)) -ne 'ETS2NAV2' -or $reader.ReadUInt32() -eq 0) {
+        throw 'Invalid navigation cache. Run Deploy-Full.cmd to rebuild it.'
+    }
+} finally {
+    $reader.Dispose()
+}
+
+function Install-SatNavFile([string] $Source, [string] $Destination) {
+    Copy-Item -LiteralPath $Source -Destination $Destination -Force
+    if ((Get-FileHash -LiteralPath $Source).Hash -ne (Get-FileHash -LiteralPath $Destination).Hash) {
+        throw "File verification failed for $Destination"
+    }
+    Write-Host "Verified $Destination"
+}
+
+Install-SatNavFile $native (Join-Path $plugins 'ets2_satnav.dll')
+Install-SatNavFile $assets (Join-Path $modDir 'ets2_satnav.scs')
 Write-Host 'Installed. Launch ETS2 and activate ETS2 SatNav Driving Trace in Mod Manager.'

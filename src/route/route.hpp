@@ -17,11 +17,13 @@ struct Point {
 struct Pose {
     Point position;
     Point forward;
+    float speed_mps = 15.0f;
 };
 
 struct Lane {
     NodeId from, to;
     std::vector<Point> points;
+    bool road = true;
 };
 
 class MapGraph {
@@ -39,8 +41,18 @@ private:
 };
 
 // Reconstruct the forward, ordered portion of the SatNav route in world meters.
+struct DrivingLine {
+    float lead_distance_m = 200.0f;
+    float lane_change_distance_m = 100.0f;
+    float arrow_length_m = 0.90f;
+    float arrow_interval_m = 1.0f;
+};
+
+struct LaneChange { Point start, end; };
+
 std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> route,
-                               Pose truck, float lookahead, std::span<const Point> previous = {});
+                               Pose truck, float lookahead, std::span<const Point> previous = {},
+                               std::vector<LaneChange>* changes = nullptr, DrivingLine line = {});
 
 enum class SegmentBand {
     blue,
@@ -59,16 +71,17 @@ struct Segment {
 class RibbonSmoother {
 public:
     void reset();
-    std::vector<Point> update(std::span<const Point> raw_path, float dt_seconds);
+    std::vector<Point> update(std::span<const Point> raw_path, float dt_seconds, float interval = 1.0f);
     float phase() const { return phase_; }
 
 private:
     std::vector<Point> smoothed_;
     float phase_ = 0.0f;
+    float interval_ = 1.0f;
 };
 
-// The model is one meter long. Positions, tangents, and curvature bands follow
-// the route geometry with non-overlapping 1.0 m spacing.
-std::vector<Segment> ribbon_segments(std::span<const Point> path, float phase = 0.0f);
+// Each model contains one arrow occupying approximately 90% of its length.
+std::vector<Segment> ribbon_segments(std::span<const Point> path, float phase = 0.0f,
+                                     std::span<const LaneChange> changes = {}, DrivingLine line = {});
 
 } // namespace satnav

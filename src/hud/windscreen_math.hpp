@@ -42,10 +42,29 @@ Mat4 make_view_matrix(Vec3 camera_pos, Quat camera_rot);
 
 CameraSnapshot decode_camera_props(const RawCameraProps& raw);
 
-// Builds the 4 corners (TL, TR, BR, BL) of the windscreen HUD quad in camera
-// sector-local world coordinates, then projects them through View * Projection.
-ProjectedQuad project_windscreen_quad(const TelemetrySnapshot& telemetry,
-                                      const CameraSnapshot& camera,
-                                      const WindscreenMount& mount);
+// Retains the alignment between the SCS vehicle origin and the truck pose
+// synchronized to the camera frame for each configured truck.
+class WindscreenProjector {
+public:
+    ProjectedQuad project(const TelemetrySnapshot& telemetry,
+                          const CameraSnapshot& camera,
+                          const WindscreenMount& mount);
+
+    // Projects directly in GPU cabin-model space using ETS2's captured
+    // row-major model->view and unjittered model->clip matrices.
+    ProjectedQuad project_cab(const TelemetrySnapshot& telemetry,
+                              const float cab_view[16],
+                              const float cab_clip[16],
+                              const WindscreenMount& mount);
+
+private:
+    Vec3 truck_origin_offset_{};
+    Vec3 cab_eye_anchor_{};
+    std::uint32_t config_revision_ = 0;
+    bool aligned_ = false;
+    bool aligned_at_rest_ = false;
+    bool cab_eye_aligned_ = false;
+    bool cab_eye_forward_aligned_ = false;
+};
 
 } // namespace hud

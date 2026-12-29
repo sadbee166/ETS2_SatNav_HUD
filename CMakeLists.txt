@@ -25,7 +25,7 @@ if(WIN32 AND SATNAV_BUILD_PLUGIN)
     add_library(ets2_satnav SHARED
         src/plugin/plugin.cpp
         ${RENDERER}/src/plugin/engine.cpp
-        ${RENDERER}/src/plugin/world_lines.cpp
+        src/plugin/world_lines.cpp
         ${RENDERER}/src/plugin/log.cpp)
     target_include_directories(ets2_satnav PRIVATE
         ${RENDERER}/src ${RENDERER}/third_party/scs_sdk/include)
@@ -40,6 +40,7 @@ endif()
 option(SATNAV_BUILD_HUD "Build aircraft-racing windscreen HUD module" ON)
 if(SATNAV_BUILD_HUD)
     add_library(hud_core STATIC
+        src/hud/hud_config.cpp
         src/hud/hud_model.cpp
         src/hud/windscreen_math.cpp)
     target_include_directories(hud_core PUBLIC src)
@@ -83,6 +84,11 @@ if(SATNAV_BUILD_HUD)
         target_link_libraries(hud_preview PRIVATE hud_dx11)
         target_compile_definitions(hud_preview PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 
+        add_executable(hud_dx11_tests tests/hud_dx11_tests.cpp)
+        target_link_libraries(hud_dx11_tests PRIVATE hud_dx11)
+        target_compile_definitions(hud_dx11_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        add_test(NAME hud_dx11_tests COMMAND hud_dx11_tests)
+
         if(TARGET ets2_satnav)
             target_link_libraries(ets2_satnav PRIVATE hud_dx11)
             target_compile_definitions(ets2_satnav PRIVATE SATNAV_ENABLE_HUD=1)
@@ -91,6 +97,7 @@ if(SATNAV_BUILD_HUD)
             target_compile_options(hud_core PRIVATE /utf-8)
             target_compile_options(hud_dx11 PRIVATE /utf-8)
             target_compile_options(hud_preview PRIVATE /utf-8)
+            target_compile_options(hud_dx11_tests PRIVATE /utf-8)
         endif()
     endif()
 endif()

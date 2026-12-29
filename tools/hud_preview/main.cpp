@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <numbers>
@@ -15,6 +16,7 @@
 #include <vector>
 
 #include "hud/dx11_windscreen_renderer.hpp"
+#include "hud/hud_config.hpp"
 #include "hud/hud_model.hpp"
 #include "hud/windscreen_math.hpp"
 
@@ -33,9 +35,33 @@ struct PreviewApp {
     float head_pitch_rad = 0.0f;
     int scenario = 0; // 0=auto-cycle, 1..4=locked scenario
     bool quit = false;
+    hud::HudConfig hud_config{};
+    std::filesystem::path config_path;
+    bool use_config = false;
+    std::filesystem::file_time_type config_mtime{};
+    bool has_config_mtime = false;
+    ULONGLONG last_config_check = 0;
 };
 
 PreviewApp g_app;
+
+void refresh_preview_config_mtime() {
+    std::error_code ec;
+    const auto mtime = std::filesystem::last_write_time(g_app.config_path, ec);
+    if (!ec) {
+        g_app.config_mtime = mtime;
+        g_app.has_config_mtime = true;
+    } else {
+        g_app.has_config_mtime = false;
+    }
+}
+
+void save_preview_config_if_enabled() {
+    if (!g_app.use_config) return;
+    if (hud::save_hud_config(g_app.config_path, g_app.hud_config)) {
+        refresh_preview_config_mtime();
+    }
+}
 
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
@@ -65,7 +91,35 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_app.last_mouse = cur;
         }
         return 0;
-    case WM_KEYDOWN:
+    case WM_KEYDOWN: {
+        const bool ctrl = GetKeyState(VK_CONTROL) < 0;
+        const bool alt = GetKeyState(VK_MENU) < 0;
+        if (ctrl && alt) {
+            bool changed = false;
+            if (wp == VK_LEFT) { g_app.hud_config.offset_x_m -= 0.01f; changed = true; }
+            else if (wp == VK_RIGHT) { g_app.hud_config.offset_x_m += 0.01f; changed = true; }
+            else if (wp == VK_UP) { g_app.hud_config.offset_y_m += 0.01f; changed = true; }
+            else if (wp == VK_DOWN) { g_app.hud_config.offset_y_m -= 0.01f; changed = true; }
+            else if (wp == VK_PRIOR) { g_app.hud_config.distance_m += 0.02f; changed = true; }
+            else if (wp == VK_NEXT) { g_app.hud_config.distance_m -= 0.02f; changed = true; }
+            else if (wp == VK_OEM_PLUS || wp == VK_ADD) { g_app.hud_config.scale += 0.05f; changed = true; }
+            else if (wp == VK_OEM_MINUS || wp == VK_SUBTRACT) { g_app.hud_config.scale -= 0.05f; changed = true; }
+            else if (wp == '0' || wp == VK_NUMPAD0) {
+                const bool keep_enabled = g_app.hud_config.enabled;
+                const auto keep_palette = g_app.hud_config.palette;
+                const auto keep_visibility = g_app.hud_config.visibility;
+                g_app.hud_config = hud::HudConfig{};
+                g_app.hud_config.enabled = keep_enabled;
+                g_app.hud_config.palette = keep_palette;
+                g_app.hud_config.visibility = keep_visibility;
+                changed = true;
+            }
+            if (changed) {
+                hud::clamp_hud_config(g_app.hud_config);
+                save_preview_config_if_enabled();
+                return 0;
+            }
+        }
         if (wp == VK_ESCAPE) { g_app.quit = true; PostQuitMessage(0); }
         else if (wp == '0') g_app.scenario = 0;
         else if (wp == '1') g_app.scenario = 1;
@@ -74,6 +128,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         else if (wp == '4') g_app.scenario = 4;
         else if (wp == 'R') { g_app.head_yaw_rad = 0.0f; g_app.head_pitch_rad = 0.0f; }
         return 0;
+    }
     case WM_DESTROY:
         g_app.quit = true;
         PostQuitMessage(0);
@@ -259,7 +314,24 @@ int main(int argc, char** argv) {
             cli_scenario = std::atoi(argv[++i]);
         } else if (std::string(argv[i]) == "--yaw" && i + 1 < argc) {
             cli_yaw_deg = static_cast<float>(std::atof(argv[++i]));
+        } else if (std::string(argv[i]) == "--config" && i + 1 < argc) {
+            g_app.config_path = argv[++i];
+            g_app.use_config = true;
         }
+    }
+    if (g_app.use_config) {
+        std::string report;
+        g_app.hud_config = hud::load_hud_config(g_app.config_path, &report);
+        std::cout << report << "\n";
+        refresh_preview_config_mtime();
+    } else {
+        g_app.hud_config.scale = 2.0f;
+        g_app.hud_config.offset_x_m = 0.0f;
+        g_app.hud_config.offset_y_m = -0.01f;
+        g_app.hud_config.distance_m = 0.82f;
+        g_app.hud_config.pitch_deg = -5.73f;
+        g_app.hud_config.yaw_deg = 0.0f;
+        g_app.hud_config.opacity = 0.96f;
     }
     g_app.scenario = cli_scenario;
     g_app.head_yaw_rad = cli_yaw_deg * std::numbers::pi_v<float> / 180.0f;
@@ -322,21 +394,30 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    hud::WindscreenMount mount{};
-    mount.head_relative_offset = {0.0f, -0.01f, -0.82f};
-    mount.width_m = 0.88f;
-    mount.height_m = 0.495f;
-    mount.pitch_rake_rad = -0.10f;
-    mount.opacity = 0.96f;
-
     const auto start = std::chrono::steady_clock::now();
     int frame_count = 0;
+    hud::WindscreenProjector projector;
 
     while (!g_app.quit) {
         MSG msg{};
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+
+        if (g_app.use_config) {
+            const ULONGLONG now = GetTickCount64();
+            if (now - g_app.last_config_check >= 500) {
+                g_app.last_config_check = now;
+                std::error_code ec;
+                const auto mtime = std::filesystem::last_write_time(g_app.config_path, ec);
+                if (!ec && (!g_app.has_config_mtime || mtime != g_app.config_mtime)) {
+                    std::string report;
+                    g_app.hud_config = hud::load_hud_config(g_app.config_path, &report);
+                    refresh_preview_config_mtime();
+                    std::cout << "reloaded: " << report << "\n";
+                }
+            }
         }
 
         if (g_app.resized && g_app.width > 0 && g_app.height > 0) {
@@ -351,10 +432,12 @@ int main(int argc, char** argv) {
             ? std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()
             : 2.25;
 
+        const auto mount = g_app.hud_config.to_mount();
         const auto telemetry = make_simulated_telemetry(t_sec, g_app.scenario > 0 ? g_app.scenario : (screenshot_path.empty() ? 0 : 3));
         const auto camera = make_simulated_camera(telemetry, g_app.width, g_app.height);
-        const auto frame = hud::build_hud_state(telemetry, t_sec);
-        const auto quad = hud::project_windscreen_quad(telemetry, camera, mount);
+        auto frame = hud::build_hud_state(telemetry, t_sec);
+        frame.visibility = g_app.hud_config.visibility;
+        const auto quad = projector.project(telemetry, camera, mount);
 
         // Dark twilight cabin-windscreen backdrop
         const float bg[4] = {0.045f, 0.062f, 0.090f, 1.0f};
@@ -362,8 +445,10 @@ int main(int argc, char** argv) {
         context->OMSetRenderTargets(1, &target, nullptr);
         context->ClearRenderTargetView(target, bg);
 
-        if (frame.active && quad.visible &&
-            !renderer.render_to_swapchain(swap_chain.Get(), frame, quad, mount.opacity, &err)) {
+        if (g_app.hud_config.enabled && frame.active && quad.visible &&
+            !renderer.render_to_swapchain(swap_chain.Get(), frame, quad, mount.opacity, &err,
+                                          nullptr, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                                          g_app.hud_config.palette)) {
             std::cerr << "Renderer draw failed: " << err << "\n";
             return 1;
         }

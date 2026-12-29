@@ -21,6 +21,7 @@ HudFonts load_hud_fonts(ImGuiIO& io);
 
 // Paints the complete aircraft-inspired racing dashboard HUD onto `draw`
 // in logical coordinates [0, kHudCanvasWidth] x [0, kHudCanvasHeight].
-void paint_hud_canvas(ImDrawList* draw, const HudFrameState& state, const HudFonts& fonts);
+void paint_hud_canvas(ImDrawList* draw, const HudFrameState& state, const HudFonts& fonts,
+                      const HudPalette& palette = {});
 
 } // namespace hud

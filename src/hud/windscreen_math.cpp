@@ -141,27 +141,42 @@ CameraSnapshot decode_camera_props(const RawCameraProps& raw) {
     return cam;
 }
 
-ProjectedQuad project_windscreen_quad(const TelemetrySnapshot& telemetry,
-                                      const CameraSnapshot& camera,
-                                      const WindscreenMount& mount) {
+ProjectedQuad WindscreenProjector::project(const TelemetrySnapshot& telemetry,
+                                          const CameraSnapshot& camera,
+                                          const WindscreenMount& mount) {
     ProjectedQuad out{};
     if (!camera.valid) return out;
 
-    // Anchor quad in cabin-local space relative to default driver head position,
-    // then apply live cabin suspension offset and rotation into truck space.
-    const Quat cabin_rot = quat_from_euler_yxz(telemetry.cabin_yaw_rad,
-                                               telemetry.cabin_pitch_rad,
-                                               telemetry.cabin_roll_rad);
+    // Anchor quad in static cabin-local geometry relative to default driver head position.
+    // Avoid mixing asynchronous SCS cabin suspension offsets/rotations with the
+    // render-synchronized ETS2LACameraProps pose.
     const Quat mount_rot = quat_from_euler_yxz(mount.yaw_rad, mount.pitch_rake_rad, 0.0f);
     const Quat truck_rot = normalize_quat(camera.truck_rotation);
 
+    if (config_revision_ != telemetry.truck_config_revision) {
+        config_revision_ = telemetry.truck_config_revision;
+        aligned_ = false;
+        aligned_at_rest_ = false;
+        cab_eye_aligned_ = false;
+        cab_eye_forward_aligned_ = false;
+    }
+    const bool at_rest = std::abs(telemetry.speed_mps) < 0.05f;
+    if (!aligned_ || (at_rest && !aligned_at_rest_)) {
+        // Measure the difference in truck-local coordinates so it remains
+        // valid as the truck moves and rotates. Prefer the stationary sample,
+        // where telemetry and rendered vehicle positions coincide in time.
+        truck_origin_offset_ = rotate_vec(conjugate_quat(truck_rot),
+            vec_sub(telemetry.truck_world_position, camera.truck_position));
+        aligned_ = true;
+        aligned_at_rest_ = at_rest;
+    }
+
     const Vec3 cabin_anchor = vec_add(telemetry.head_position, mount.head_relative_offset);
-    // Cabin and head positions are relative to the SCS vehicle origin. The
-    // ETS2LA truck position uses a different origin in the game renderer.
+    // Use the renderer's synchronized truck pose and the calibrated SCS origin.
     const Vec3 truck_origin_in_sector{
-        telemetry.truck_world_position.x - static_cast<float>(camera.sector_x) * kSectorSize,
-        telemetry.truck_world_position.y,
-        telemetry.truck_world_position.z - static_cast<float>(camera.sector_z) * kSectorSize
+        camera.truck_position.x - static_cast<float>(camera.sector_x) * kSectorSize,
+        camera.truck_position.y,
+        camera.truck_position.z - static_cast<float>(camera.sector_z) * kSectorSize
     };
 
     const float hw = mount.width_m * 0.5f;
@@ -179,8 +194,7 @@ ProjectedQuad project_windscreen_quad(const TelemetrySnapshot& telemetry,
     bool all_in_front = true;
     for (std::size_t i = 0; i < 4; ++i) {
         const Vec3 in_cabin = vec_add(cabin_anchor, rotate_vec(mount_rot, local_corners[i]));
-        const Vec3 in_truck = vec_add(vec_add(telemetry.cabin_position, telemetry.cabin_offset),
-                                      rotate_vec(cabin_rot, in_cabin));
+        const Vec3 in_truck = vec_add(truck_origin_offset_, vec_add(telemetry.cabin_position, in_cabin));
         const Vec3 world = vec_add(truck_origin_in_sector, rotate_vec(truck_rot, in_truck));
         out.world_vertices[i] = world;
 
@@ -197,6 +211,82 @@ ProjectedQuad project_windscreen_quad(const TelemetrySnapshot& telemetry,
     }
 
     // Reject if completely outside NDC [-1.25, 1.25] frustum bounds.
+    float min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f;
+    for (const auto& c : out.clip_vertices) {
+        const float nx = c.x / c.w;
+        const float ny = c.y / c.w;
+        if (nx < min_x) min_x = nx;
+        if (nx > max_x) max_x = nx;
+        if (ny < min_y) min_y = ny;
+        if (ny > max_y) max_y = ny;
+    }
+    out.visible = !(max_x < -1.25f || min_x > 1.25f || max_y < -1.25f || min_y > 1.25f);
+    return out;
+}
+
+ProjectedQuad WindscreenProjector::project_cab(const TelemetrySnapshot& telemetry,
+                                               const float cab_view[16],
+                                               const float cab_clip[16],
+                                               const WindscreenMount& mount) {
+    ProjectedQuad out{};
+    if (!cab_view || !cab_clip) return out;
+
+    if (config_revision_ != telemetry.truck_config_revision) {
+        config_revision_ = telemetry.truck_config_revision;
+        aligned_ = false;
+        aligned_at_rest_ = false;
+        cab_eye_aligned_ = false;
+        cab_eye_forward_aligned_ = false;
+    }
+
+    // Recover driver eye in cab model space from row-major model->view [R | t]:
+    // eye_cab = -R^T * t.
+    const Vec3 eye_cab{
+        -(cab_view[0] * cab_view[3] + cab_view[4] * cab_view[7] + cab_view[8]  * cab_view[11]),
+        -(cab_view[1] * cab_view[3] + cab_view[5] * cab_view[7] + cab_view[9]  * cab_view[11]),
+        -(cab_view[2] * cab_view[3] + cab_view[6] * cab_view[7] + cab_view[10] * cab_view[11])
+    };
+    const bool looking_forward = cab_view[10] > 0.95f;
+    if (!cab_eye_aligned_ || (looking_forward && !cab_eye_forward_aligned_)) {
+        cab_eye_anchor_ = eye_cab;
+        cab_eye_aligned_ = true;
+        cab_eye_forward_aligned_ = looking_forward;
+    }
+
+    const Quat mount_rot = quat_from_euler_yxz(mount.yaw_rad, mount.pitch_rake_rad, 0.0f);
+    const Vec3 anchor = vec_add(cab_eye_anchor_, mount.head_relative_offset);
+
+    const float hw = mount.width_m * 0.5f;
+    const float hh = mount.height_m * 0.5f;
+    const std::array<Vec3, 4> local_corners{{
+        {-hw,  hh, 0.0f}, // TL
+        { hw,  hh, 0.0f}, // TR
+        { hw, -hh, 0.0f}, // BR
+        {-hw, -hh, 0.0f}  // BL
+    }};
+
+    bool all_in_front = true;
+    for (std::size_t i = 0; i < 4; ++i) {
+        const Vec3 p = vec_add(anchor, rotate_vec(mount_rot, local_corners[i]));
+        out.world_vertices[i] = p;
+
+        const Vec4 clip{
+            cab_clip[0]  * p.x + cab_clip[1]  * p.y + cab_clip[2]  * p.z + cab_clip[3],
+            cab_clip[4]  * p.x + cab_clip[5]  * p.y + cab_clip[6]  * p.z + cab_clip[7],
+            cab_clip[8]  * p.x + cab_clip[9]  * p.y + cab_clip[10] * p.z + cab_clip[11],
+            cab_clip[12] * p.x + cab_clip[13] * p.y + cab_clip[14] * p.z + cab_clip[15]
+        };
+        out.clip_vertices[i] = clip;
+        if (clip.w <= kMinClipW) {
+            all_in_front = false;
+        }
+    }
+
+    if (!all_in_front) {
+        out.visible = false;
+        return out;
+    }
+
     float min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f;
     for (const auto& c : out.clip_vertices) {
         const float nx = c.x / c.w;

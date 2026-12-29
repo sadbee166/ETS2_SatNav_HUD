@@ -88,6 +88,7 @@ struct DynamicsNavState {
 
 struct HudFrameState {
     bool active = true;
+    HudVisibility visibility{};
     SpeedTapeState speed;
     PowertrainState powertrain;
     AttitudeHeadingState attitude;

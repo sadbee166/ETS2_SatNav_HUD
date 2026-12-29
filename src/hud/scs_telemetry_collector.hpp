@@ -13,13 +13,14 @@ namespace hud {
 class ScsTelemetryCollector {
 public:
     // Set `register_shared_channels = false` when the host plugin already registers
-    // `world_placement` (dplacement) and `navigation_distance` (float) and forwards
-    // them via `feed_placement` / `feed_navigation_distance` (SCS SDK allows only
+    // `world_placement` (dplacement), `speed` and `navigation_distance` (float) and forwards
+    // them via `feed_placement` / `feed_speed` / `feed_navigation_distance` (SCS SDK allows only
     // one callback per channel/type).
     bool register_channels(const scs_telemetry_init_params_v101_t* api,
                            bool register_shared_channels = true);
 
     void feed_placement(const scs_value_t* val);
+    void feed_speed(const scs_value_t* val);
     void feed_navigation_distance(const scs_value_t* val);
 
     const TelemetrySnapshot& snapshot() const { return state_; }

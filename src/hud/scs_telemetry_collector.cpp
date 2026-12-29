@@ -19,11 +19,13 @@ constexpr float kTurnToRad = 2.0f * std::numbers::pi_v<float>;
 void ScsTelemetryCollector::reset_dynamic() {
     const Vec3 cabin_pos = state_.cabin_position;
     const Vec3 head_pos = state_.head_position;
+    const auto config_revision = state_.truck_config_revision;
     const float rpm_limit = state_.rpm_limit;
     const std::uint32_t retarder_steps = state_.retarder_steps;
     state_ = {};
     state_.cabin_position = cabin_pos;
     state_.head_position = head_pos;
+    state_.truck_config_revision = config_revision;
     state_.rpm_limit = rpm_limit;
     state_.retarder_steps = retarder_steps;
 }
@@ -32,6 +34,7 @@ SCSAPI_VOID ScsTelemetryCollector::on_config(scs_event_t, const void* info, scs_
     auto* self = static_cast<ScsTelemetryCollector*>(ctx);
     const auto* cfg = static_cast<const scs_telemetry_configuration_t*>(info);
     if (!self || !cfg || !cfg->id || std::strcmp(cfg->id, SCS_TELEMETRY_CONFIG_truck) != 0) return;
+    ++self->state_.truck_config_revision;
 
     for (const scs_named_value_t* attr = cfg->attributes; attr && attr->name; ++attr) {
         if (std::strcmp(attr->name, SCS_TELEMETRY_CONFIG_ATTRIBUTE_rpm_limit) == 0 &&
@@ -63,6 +66,10 @@ void ScsTelemetryCollector::feed_placement(const scs_value_t* val) {
     state_.heading_deg = wrap_heading_deg(-ori.heading * 360.0f);
     state_.pitch_rad = ori.pitch * kTurnToRad;
     state_.roll_rad = ori.roll * kTurnToRad;
+}
+
+void ScsTelemetryCollector::feed_speed(const scs_value_t* val) {
+    state_.speed_mps = val ? val->value_float.value : 0.0f;
 }
 
 void ScsTelemetryCollector::feed_navigation_distance(const scs_value_t* val) {
@@ -145,7 +152,7 @@ bool ScsTelemetryCollector::register_channels(const scs_telemetry_init_params_v1
     reg_fvec(SCS_TELEMETRY_TRUCK_CHANNEL_local_linear_velocity, &state_.local_velocity_mps);
     reg_fvec(SCS_TELEMETRY_TRUCK_CHANNEL_local_linear_acceleration, &state_.local_acceleration_mps2);
 
-    reg_float(SCS_TELEMETRY_TRUCK_CHANNEL_speed, &state_.speed_mps);
+    if (register_shared_channels) reg_float(SCS_TELEMETRY_TRUCK_CHANNEL_speed, &state_.speed_mps);
     reg_float(SCS_TELEMETRY_TRUCK_CHANNEL_engine_rpm, &state_.engine_rpm);
     reg_float(SCS_TELEMETRY_TRUCK_CHANNEL_effective_throttle, &state_.throttle);
     reg_float(SCS_TELEMETRY_TRUCK_CHANNEL_effective_brake, &state_.brake);

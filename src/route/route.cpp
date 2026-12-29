@@ -58,22 +58,6 @@ void match_lane(Match& best, const Lane& lane, std::size_t next_node, Pose truck
     }
 }
 
-// Junction lanes are directed. Follow the connected entrance closest to the
-// chosen lane's exit, and stop at a genuine gap in the navigable geometry.
-const Lane* next_lane(const MapGraph& map, NodeId from, NodeId to, Point previous) {
-    const Lane* best = nullptr;
-    float best_distance = 6.0f;
-    for (const auto& lane : map.outgoing(from)) {
-        if (lane.to != to) continue;
-        const float gap = distance(previous, lane.points.front());
-        if (gap < best_distance) {
-            best = &lane;
-            best_distance = gap;
-        }
-    }
-    return best;
-}
-
 bool append_point(std::vector<Point>& path, Point point, float& remaining) {
     const Point last = path.back();
     const float gap = distance(last, point);
@@ -144,6 +128,7 @@ void smooth_spatial(std::vector<Point>& pts, int xz_passes, int y_passes) {
 }
 
 struct Projection {
+    std::size_t segment = 0;
     float along = 0.0f;
     float separation = std::numeric_limits<float>::infinity();
 };
@@ -161,6 +146,7 @@ Projection project_onto_prefix(Point query, std::span<const Point> path, float m
             const float sep = distance(query, proj);
             if (sep < best.separation) {
                 best.separation = sep;
+                best.segment = i;
                 best.along = accum + t * seg_len;
             }
         }
@@ -182,11 +168,11 @@ SegmentBand band_for_curvature(float kappa) {
     return SegmentBand::blue;
 }
 
-void assign_curvature_bands(std::vector<Segment>& segments) {
+void assign_curvature_bands(std::vector<Segment>& segments, float interval) {
     const std::size_t n = segments.size();
     if (n < 3) return;
 
-    // Unit horizontal (XZ) direction per 1.0 m segment.
+    // Unit horizontal (XZ) direction per arrow.
     std::vector<float> tx(n, 0.0f), tz(n, 1.0f);
     for (std::size_t i = 0; i < n; ++i) {
         const float dx = segments[i].end.x - segments[i].start.x;
@@ -200,7 +186,7 @@ void assign_curvature_bands(std::vector<Segment>& segments) {
 
     // Centered multi-segment curvature estimate (~4 m chord) to suppress noise.
     std::vector<float> kappa(n, 0.0f);
-    constexpr std::size_t half_win = 2;
+    const auto half_win = static_cast<std::size_t>(std::max(1.0f, std::round(2.0f / interval)));
     for (std::size_t i = 0; i < n; ++i) {
         const std::size_t a = i > half_win ? i - half_win : 0;
         const std::size_t b = std::min(n - 1, i + half_win);
@@ -208,18 +194,18 @@ void assign_curvature_bands(std::vector<Segment>& segments) {
         const float cross = tx[a] * tz[b] - tz[a] * tx[b];
         const float dp = std::clamp(tx[a] * tx[b] + tz[a] * tz[b], -1.0f, 1.0f);
         const float angle = std::abs(std::atan2(cross, dp));
-        kappa[i] = angle / static_cast<float>(b - a);
+        kappa[i] = angle / (static_cast<float>(b - a) * interval);
     }
 
     // Forza braking lead-in: project upcoming corner curvature backward along
     // the approach (~16 m) so yellow/red cues begin ahead of the turn apex.
     std::vector<float> effective(n, 0.0f);
-    constexpr std::size_t lead_segments = 16;
+    const auto lead_segments = static_cast<std::size_t>(16.0f / interval);
     for (std::size_t i = 0; i < n; ++i) {
         float peak = kappa[i];
         const std::size_t end_k = std::min(n - 1, i + lead_segments);
         for (std::size_t j = i + 1; j <= end_k; ++j) {
-            const float ahead = static_cast<float>(j - i);
+            const float ahead = static_cast<float>(j - i) * interval;
             const float decay = ahead <= 5.0f ? 1.0f : 1.0f - 0.45f * ((ahead - 5.0f) / 11.0f);
             peak = std::max(peak, kappa[j] * decay);
         }
@@ -269,7 +255,8 @@ MapGraph MapGraph::load(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary);
     char magic[8]{};
     input.read(magic, sizeof(magic));
-    if (!input || std::string_view(magic, sizeof(magic)) != "ETS2NAV1")
+    const std::string_view version(magic, sizeof(magic));
+    if (!input || (version != "ETS2NAV1" && version != "ETS2NAV2"))
         throw std::runtime_error("Navigation cache missing or incompatible; run MapPrep");
     const auto count = read<std::uint32_t>(input);
     MapGraph map;
@@ -277,6 +264,7 @@ MapGraph MapGraph::load(const std::filesystem::path& path) {
         Lane lane;
         lane.from = read<NodeId>(input);
         lane.to = read<NodeId>(input);
+        if (version == "ETS2NAV2") lane.road = read<std::uint8_t>(input) != 0;
         const auto size = read<std::uint32_t>(input);
         lane.points.reserve(size);
         for (std::uint32_t j = 0; j < size; ++j)
@@ -286,8 +274,205 @@ MapGraph MapGraph::load(const std::filesystem::path& path) {
     return map;
 }
 
+namespace {
+
+struct RoadStep {
+    const Lane* lane;
+    float length;
+    const Lane* target = nullptr;
+    float distance_to_exit = 0.0f;
+    float shift_length = 0.0f;
+    float settle = 0.0f;
+};
+
+// Compare corresponding road cross-sections. Parallel lanes share the road's
+// stationing; intersecting or diverging prefab curves are excluded.
+bool parallel_lanes(const Lane& a, const Lane& b) {
+    if (!a.road || !b.road || &a == &b || a.points.size() != b.points.size()) return false;
+    for (std::size_t i = 0; i < a.points.size(); ++i) {
+        const Point offset = b.points[i] - a.points[i];
+        const Point tangent = a.points[std::min(i + 1, a.points.size() - 1)] - a.points[i ? i - 1 : 0];
+        const float width = length(offset);
+        if (width < 0.8f || width > 14.0f || std::abs(offset.y) > 2.0f ||
+            std::abs(dot(offset, tangent)) > 0.4f * width * length(tangent)) return false;
+        if (i && dot(a.points[i] - a.points[i-1], b.points[i] - b.points[i-1]) <= 0) return false;
+    }
+    return true;
+}
+
+Point corresponding_point(const Lane& source, const Lane& target, float station) {
+    for (std::size_t i = 1; i < source.points.size(); ++i) {
+        const float segment = distance(source.points[i-1], source.points[i]);
+        if (segment > 0.001f && station <= segment)
+            return target.points[i-1] + (target.points[i] - target.points[i-1]) * std::max(0.0f, station / segment);
+        station -= segment;
+    }
+    return target.points.back();
+}
+
+// A smooth junction turn has largely one direction of rotation. A lateral
+// merge introduces an additional turn and counter-turn even when its endpoints
+// connect perfectly. Prefer a through path when one reaches the same route.
+float junction_weave(const Lane& lane) {
+    if (lane.road) return 0.0f;
+    float net = 0.0f, total = 0.0f;
+    Point previous{};
+    bool have_previous = false;
+    for (std::size_t i = 1; i < lane.points.size(); ++i) {
+        Point tangent = lane.points[i] - lane.points[i-1];
+        const float size = std::hypot(tangent.x, tangent.z);
+        if (size < 0.05f) continue;
+        tangent = tangent * (1.0f / size);
+        if (have_previous) {
+            const float angle = std::atan2(previous.x * tangent.z - previous.z * tangent.x,
+                                           previous.x * tangent.x + previous.z * tangent.z);
+            total += std::abs(angle);
+            net += angle;
+        }
+        previous = tangent;
+        have_previous = true;
+    }
+    return std::max(0.0f, total - std::abs(net));
+}
+
+const Lane* road_exit_lane(const MapGraph& map, const Lane& source, Point entrance) {
+    const Lane* target = nullptr;
+    float gap = std::min(2.5f, distance(source.points.back(), entrance) - 1.0f);
+    for (const auto& lane : map.outgoing(source.from)) {
+        if (lane.to != source.to || !parallel_lanes(source, lane)) continue;
+        const float residual = distance(lane.points.back(), entrance);
+        if (residual < gap) {
+            gap = residual;
+            target = &lane;
+        }
+    }
+    return target;
+}
+
+float connection_cost(const MapGraph& map, const Lane& source, const Lane& next,
+                      float road_distance, float required) {
+    const float gap = distance(source.points.back(), next.points.front());
+    if (gap <= 1.5f) return gap * 0.1f;
+    if (const Lane* target = road_exit_lane(map, source, next.points.front())) {
+        const float width = distance(source.points.back(), target->points.back());
+        // When possible, use an earlier approach road instead of compressing
+        // the maneuver into a short connector immediately before a junction.
+        const float shortage = std::max(0.0f, 1.0f - road_distance / required);
+        return 1.0f + width * 0.2f + shortage * 5.0f;
+    }
+    // Preserve minor map discontinuities, but make them more expensive than a
+    // connected lane choice; a disconnected path will still stop at the gap.
+    return gap <= 6.0f ? 4.0f + gap : 1000.0f + gap;
+}
+
+struct LaneOption {
+    const Lane* lane;
+    float cost = 0.0f;
+    std::size_t next = 0;
+};
+
+// Select a lane sequence over the whole visible route plus an approach margin.
+// A backward pass evaluates every permitted lane of each directed node pair,
+// including the effect of its eventual junction exit. The current lane is fixed
+// by the truck match. A tie prefers continuing in that lane until a maneuver is
+// necessary; the trajectory builder then spreads that maneuver over the road.
+std::vector<RoadStep> select_lanes(const MapGraph& map, std::span<const NodeId> route,
+                                  const Match& match, float horizon, float lead) {
+    std::vector<std::vector<LaneOption>> choices{{{match.lane}}};
+    std::vector<float> available_road{match.lane->road ? path_length(match.lane->points) : 0.0f};
+    float planned = distance(match.position, match.lane->points[match.segment]);
+    for (std::size_t i = match.segment + 1; i < match.lane->points.size(); ++i)
+        planned += distance(match.lane->points[i-1], match.lane->points[i]);
+    for (std::size_t i = match.next_node + 1; i < route.size() && planned < horizon; ++i) {
+        std::vector<LaneOption> options;
+        float shortest = std::numeric_limits<float>::infinity();
+        bool road = true;
+        for (const auto& lane : map.outgoing(route[i-1])) {
+            if (lane.to != route[i]) continue;
+            options.push_back({&lane});
+            shortest = std::min(shortest, path_length(lane.points));
+            road = road && lane.road;
+        }
+        if (options.empty()) break;
+        choices.push_back(std::move(options));
+        planned += shortest;
+        available_road.push_back(road ? available_road.back() + shortest : 0.0f);
+    }
+    for (std::size_t i = choices.size(); i-- > 0;) {
+        for (auto& option : choices[i]) {
+            const float weave = choices[i].size() > 1 ? junction_weave(*option.lane) * 40.0f : 0.0f;
+            option.cost = weave;
+            if (i + 1 == choices.size()) continue;
+            float best_cost = std::numeric_limits<float>::infinity();
+            float best_gap = best_cost;
+            for (std::size_t j = 0; j < choices[i+1].size(); ++j) {
+                const auto& next = choices[i+1][j];
+                const float gap = distance(option.lane->points.back(), next.lane->points.front());
+                const float cost = next.cost + connection_cost(map, *option.lane, *next.lane, available_road[i], lead);
+                if (cost < best_cost - 0.001f || (std::abs(cost - best_cost) <= 0.001f && gap < best_gap)) {
+                    best_cost = cost;
+                    best_gap = gap;
+                    option.next = j;
+                }
+            }
+            option.cost += best_cost;
+        }
+    }
+    std::vector<RoadStep> steps;
+    std::size_t selected = 0;
+    for (const auto& options : choices) {
+        const auto& option = options[selected];
+        steps.push_back({option.lane, path_length(option.lane->points)});
+        selected = option.next;
+    }
+    return steps;
+}
+
+void plan_lane_changes(const MapGraph& map, std::vector<RoadStep>& steps, float lead, float shift) {
+    for (std::size_t i = 1; i < steps.size(); ++i) {
+        const Point entrance = steps[i].lane->points.front();
+        const Lane* target = road_exit_lane(map, *steps[i-1].lane, entrance);
+        if (!target) continue;
+        const float settle = lead - shift;
+        float remaining = 0.0f;
+        std::size_t first = i;
+        for (std::size_t j = i; j-- > 0;) {
+            auto& step = steps[j];
+            if (step.target || !parallel_lanes(*step.lane, *target)) break;
+            first = j;
+            step.target = target;
+            step.distance_to_exit = remaining;
+            step.shift_length = shift;
+            step.settle = settle;
+            remaining += step.length;
+            if (remaining >= shift + settle || j == 0) break;
+            const Point start = target->points.front();
+            target = nullptr;
+            float best_gap = 2.5f;
+            for (const auto& candidate : map.outgoing(steps[j-1].lane->from)) {
+                if (candidate.to != steps[j-1].lane->to) continue;
+                const float d = distance(candidate.points.back(), start);
+                if (d < best_gap && parallel_lanes(*steps[j-1].lane, candidate)) {
+                    best_gap = d;
+                    target = &candidate;
+                }
+            }
+            if (!target) break;
+        }
+        // If the parallel corridor began late, compress the shift to its available length.
+        for (std::size_t j = first; j < i; ++j) {
+            auto& step = steps[j];
+            step.settle = std::min(settle, remaining * (settle / lead));
+            step.shift_length = std::min(shift, remaining - step.settle);
+        }
+    }
+}
+
+} // namespace
+
 std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> route,
-                               Pose truck, float lookahead, std::span<const Point> previous) {
+                               Pose truck, float lookahead, std::span<const Point> previous, std::vector<LaneChange>* changes, DrivingLine line) {
+    if (changes) changes->clear();
     if (route.empty() || lookahead <= 0) return {};
     Match best;
     for (std::size_t i = 1; i < route.size(); ++i) {
@@ -305,15 +490,92 @@ std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> rout
     }
     if (!best.lane) return {};
 
-    std::vector<Point> path{best.position};
-    for (std::size_t i = best.segment; i < best.lane->points.size(); ++i)
-        if (!append_point(path, best.lane->points[i], lookahead)) return path;
+    const float shift = line.lane_change_distance_m;
+    const float lead = std::max({line.lead_distance_m, truck.speed_mps * 10.0f, shift});
+    auto steps = select_lanes(map, route, best, lookahead + lead, lead);
+    plan_lane_changes(map, steps, lead, shift);
 
-    for (std::size_t i = best.next_node + 1; i < route.size(); ++i) {
-        const Lane* lane = next_lane(map, route[i - 1], route[i], path.back());
-        if (!lane) break;
-        for (Point point : lane->points)
+    std::vector<Point> path{best.position};
+    float first_station = distance(best.lane->points[best.segment-1], best.position);
+    for (std::size_t i = 1; i < best.segment; ++i)
+        first_station += distance(best.lane->points[i-1], best.lane->points[i]);
+    // A driver who has not yet followed the suggested shift still needs a
+    // continuous path from their current lateral position. Re-anchor only if
+    // the deviation from the planned curve is significant.
+    float correction_start = -1.0f;
+    float correction_fraction = 0.0f;
+    float correction_settle = 0.0f;
+    std::size_t corrected_steps = 0;
+    if (steps.front().target) {
+        const auto& step = steps.front();
+        const float remaining = step.length - first_station + step.distance_to_exit;
+        const Point offset = corresponding_point(*step.lane, *step.target, first_station) - best.position;
+        const float lateral = std::clamp(dot(truck.position - best.position, offset) / dot(offset, offset), 0.0f, 1.0f);
+        const float t = std::clamp(1.0f - (remaining - step.settle) / step.shift_length, 0.0f, 1.0f);
+        if (remaining > 0.01f && t > 0.0f && (t - lateral) * length(offset) > 0.5f) {
+            correction_start = remaining;
+            correction_fraction = lateral;
+            correction_settle = std::min(step.settle, remaining * (step.settle / (step.settle + step.shift_length)));
+            corrected_steps = 1;
+            while (corrected_steps < steps.size() && steps[corrected_steps].target &&
+                   steps[corrected_steps-1].distance_to_exit > 0.0f) ++corrected_steps;
+        }
+    }
+    // After crossing the lane midpoint the destination lane wins the match.
+    // Keep the part of the previous diagonal that converges onto that lane.
+    if (!steps.front().target && best.lane->road && previous.size() >= 2) {
+        const auto here = project_onto_prefix(truck.position, previous, 25.0f);
+        const auto on_trace = sample(previous, here.along);
+        if (here.separation < 0.5f && distance(best.position, on_trace) > 0.1f) {
+            const auto& lane = best.lane->points;
+            float along = here.along;
+            for (std::size_t k = here.segment; k < previous.size(); ++k) {
+                along += distance(k == here.segment ? on_trace : previous[k-1], previous[k]);
+                if (along > here.along + shift + 1) break;
+                const auto join = project_onto_prefix(previous[k], lane, steps.front().length);
+                if (join.separation > 0.01f || join.along <= first_station) continue;
+                path.front() = on_trace;
+                if (changes) changes->push_back({on_trace, previous[k]});
+                for (std::size_t j = here.segment; j <= k; ++j)
+                    if (!append_point(path, previous[j], lookahead)) return path;
+                best.segment = join.segment;
+                break;
+            }
+        }
+    }
+    bool changing = false;
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        const auto& step = steps[i];
+        const float start = i == 0 ? first_station : 0.0f;
+        if (i && distance(path.back(), step.lane->points.front()) > 6.0f && !step.target) break;
+        if (!step.target) {
+            if (changing) { if (changes) changes->back().end = path.back(); changing = false; }
+            for (std::size_t k = i == 0 ? best.segment : 0; k < step.lane->points.size(); ++k)
+                if (!append_point(path, step.lane->points[k], lookahead)) return path;
+            continue;
+        }
+        for (float station = start;; station = std::min(station + 1.0f, step.length)) {
+            const float before_exit = step.length - station + step.distance_to_exit;
+            const bool corrected = i < corrected_steps;
+            const float t = corrected
+                ? std::clamp((correction_start - before_exit) / (correction_start - correction_settle), 0.0f, 1.0f)
+                : std::clamp(1.0f - (before_exit - step.settle) / step.shift_length, 0.0f, 1.0f);
+            const float blend = corrected ? correction_fraction + (1.0f - correction_fraction) * t : t;
+            const Point source = sample(step.lane->points, station);
+            const Point target = corresponding_point(*step.lane, *step.target, station);
+            const Point point = source + (target - source) * blend;
+            if (i == 0 && station == start) path.front() = point;
+            if (t > 0.001f && t < 0.999f) {
+                if (!changing && changes) changes->push_back({point, point});
+                changing = true;
+                if (changes) changes->back().end = point;
+            } else if (changing) {
+                if (changes) changes->back().end = point;
+                changing = false;
+            }
             if (!append_point(path, point, lookahead)) return path;
+            if (station >= step.length) break;
+        }
     }
     return path;
 }
@@ -323,7 +585,11 @@ void RibbonSmoother::reset() {
     phase_ = 0.0f;
 }
 
-std::vector<Point> RibbonSmoother::update(std::span<const Point> raw_path, float dt_seconds) {
+std::vector<Point> RibbonSmoother::update(std::span<const Point> raw_path, float dt_seconds, float interval) {
+    if (interval_ != interval) {
+        reset();
+        interval_ = interval;
+    }
     if (raw_path.size() < 2) {
         reset();
         return {};
@@ -362,8 +628,8 @@ std::vector<Point> RibbonSmoother::update(std::span<const Point> raw_path, float
     }
 
     // World-anchor the arrow phase so chevrons stay glued to the road surface.
-    phase_ = std::fmod(phase_ - front.along, 1.0f);
-    if (phase_ < 0.0f) phase_ += 1.0f;
+    phase_ = std::fmod(phase_ - front.along, interval);
+    if (phase_ < 0.0f) phase_ += interval;
 
     const float alpha_xz = dt > 0.0f ? 1.0f - std::exp(-dt / 0.10f) : 1.0f;
     const float alpha_y = dt > 0.0f ? 1.0f - std::exp(-dt / 0.16f) : 1.0f;
@@ -387,23 +653,36 @@ std::vector<Point> RibbonSmoother::update(std::span<const Point> raw_path, float
     return smoothed_;
 }
 
-std::vector<Segment> ribbon_segments(std::span<const Point> path, float phase) {
+std::vector<Segment> ribbon_segments(std::span<const Point> path, float phase, std::span<const LaneChange> changes, DrivingLine line) {
     if (path.size() < 2) return {};
     const float total = path_length(path);
     if (total < 0.5f) return {};
 
-    float start_offset = std::fmod(phase, 1.0f);
-    if (start_offset < 0.0f) start_offset += 1.0f;
+    const float model_length = line.arrow_length_m / 0.90f;
+    const float interval = line.arrow_interval_m;
+    float start_offset = std::fmod(phase, interval);
+    if (start_offset < 0.0f) start_offset += interval;
 
     std::vector<Segment> segments;
-    for (float offset = start_offset; offset + 0.99f <= total; offset += 1.0f) {
-        const float end = std::min(offset + 1.0f, total);
+    for (float offset = start_offset; offset + model_length - 0.01f <= total; offset += interval) {
+        const float end = std::min(offset + model_length, total);
         segments.push_back({sample(path, offset), sample(path, end), SegmentBand::blue});
     }
     if (segments.empty()) {
         segments.push_back({sample(path, 0.0f), sample(path, total), SegmentBand::blue});
     }
-    assign_curvature_bands(segments);
+    assign_curvature_bands(segments, interval);
+    // Green chevrons announce an upcoming lateral maneuver while retaining
+    // stronger yellow/red braking guidance on curves.
+    for (const auto& change : changes) {
+        const float start = project_onto_prefix(change.start, path, total).along;
+        const float end = project_onto_prefix(change.end, path, total).along;
+        for (std::size_t i = 0; i < segments.size(); ++i) {
+            const float station = start_offset + static_cast<float>(i) * interval;
+            if (station >= start - 20.0f && station <= end && segments[i].band == SegmentBand::blue)
+                segments[i].band = SegmentBand::green;
+        }
+    }
     return segments;
 }
 
