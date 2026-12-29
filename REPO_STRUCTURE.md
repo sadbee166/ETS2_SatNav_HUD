@@ -12,7 +12,7 @@ ETS2_GPS_HUD/
 ├── ETS2LA_REFERENCE.md         # Notes on ETS2LA SDK shared memory and reference sources
 ├── REPO_STRUCTURE.md           # This file
 ├── src/
-│   ├── route/                  # Active: route matching, distance- and speed-based diagonal lane changes, 3D ribbon sampling
+│   ├── route/                  # Route matching, predictive lane changes, lateral shift correction, 3D ribbon sampling
 │   ├── plugin/                 # Active: ets2_satnav.dll SCS plugin lifecycle, Prism3D trace hook & HUD opt-in
 │   │   ├── world_lines.cpp     # Adapted native renderer with packaged arrow length presets
 │   │   └── satnav_world_lines.hpp # Preset selection interface

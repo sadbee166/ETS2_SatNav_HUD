@@ -36,7 +36,9 @@ Use positive distances in meters. The diagonal starts at least ten seconds of tr
 
 Arrow length presets (meters) are `0.45`, `0.90`, `1.35`, and `1.80`. The arrow placement interval is adjustable in meters (minimum `0.50`). Choose an interval at least as large as the arrow length to avoid overlapping arrows. Both settings reload while driving.
 
-The line follows the road through a single diagonal, even across multiple lanes. Short approaches compress the maneuver to fit the available parallel lanes. Junctions without a mapped lane change follow the mapped turn.
+The line follows the road through a single diagonal, even across multiple lanes. Short approaches compress the maneuver. After lane selection, the planner also looks for abrupt sideways shifts in the route itself, including junctions with only one connector. It uses the same lead and diagonal distances for these corrections.
+
+The geometry check looks for a 1.5–14 m sideways displacement over at most 35 m, with a heading change of at least 10 degrees and a return to within 5 degrees of the approach heading. Turns that continue in a new direction keep their mapped shape. A tight chicane can resemble a lane change because the check uses route geometry alone.
 
 ## One-click deployment
 

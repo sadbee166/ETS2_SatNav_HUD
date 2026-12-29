@@ -468,6 +468,85 @@ void plan_lane_changes(const MapGraph& map, std::vector<RoadStep>& steps, float 
     }
 }
 
+Point road_direction(Point delta) {
+    const float horizontal = std::hypot(delta.x, delta.z);
+    return horizontal > 0.001f ? Point{delta.x / horizontal, 0, delta.z / horizontal} : Point{};
+}
+
+constexpr float max_jog_length = 35.0f;
+
+// Measure every segment against the same approach heading, so a densely
+// sampled merge can build up its deflection a few degrees at a time.
+std::size_t jog_end(std::span<const Point> path, std::size_t start, Point forward) {
+    float run = 0;
+    bool deflected = false;
+    for (std::size_t j = start; j + 1 < path.size(); ++j) {
+        const Point delta = path[j+1] - path[j];
+        const float alignment = dot(road_direction(delta), forward);
+        if (alignment > 0.9998f) return deflected ? j : start;
+        if (deflected && alignment > 0.996f &&
+            (j + 2 == path.size() || dot(road_direction(path[j+2] - path[j+1]), forward) <= alignment))
+            return j; // resumed the incoming heading within five degrees
+        run += length(delta);
+        if (run > max_jog_length || alignment < -0.05f) break;
+        if (alignment < 0.985f) deflected = true; // at least ten degrees
+    }
+    return start;
+}
+
+void advance_jogs(std::vector<Point>& path, std::size_t first, Point truck, float lead, float shift) {
+    for (std::size_t i = first + 1; i + 2 < path.size(); ++i) {
+        const Point forward = road_direction(path[i] - path[i-1]);
+        const Point right{forward.z, 0, -forward.x};
+        const auto j = jog_end(path, i, forward);
+        if (j == i) continue;
+        const float offset = dot(path[j] - path[i], right);
+        if (std::abs(offset) < 1.5f || std::abs(offset) > 14.0f) continue;
+
+        // Walk back along the approach, stopping at an earlier turn or maneuver.
+        std::size_t begin = i;
+        float available = 0;
+        while (begin > first && available < lead) {
+            const Point delta = path[begin] - path[begin-1];
+            if (dot(road_direction(delta), forward) < 0.866f) break;
+            available += length(delta);
+            --begin;
+        }
+        const float start = std::min(lead, available);
+        const float initial = begin == 0 && available < lead
+            ? std::clamp(dot(truck - path.front(), right) / offset, 0.0f, 1.0f) : 0.0f;
+        // Reconstruct the original approach length from the fraction already driven.
+        const float settle = lead - shift;
+        const float end = initial == 1 ? 0 : std::min(settle, start * settle / (lead - shift * initial));
+        std::vector<Point> approach;
+        float remaining = available;
+        for (std::size_t k = begin; k < i; ++k) {
+            const Point delta = path[k+1] - path[k];
+            const float len = length(delta);
+            const Point tangent = road_direction(delta);
+            const Point normal{tangent.z, 0, -tangent.x};
+            auto add = [&](float before) {
+                const float t = std::clamp((start - before) / (start - end), 0.0f, 1.0f);
+                approach.push_back(path[k] + delta * ((remaining - before) / len)
+                                   + normal * (offset * (initial + (1 - initial) * t)));
+            };
+            add(remaining);
+            for (float boundary : {start, end})
+                if (boundary < remaining && boundary > remaining - len) add(boundary);
+            remaining -= len;
+        }
+        // Remove the original lateral motion without flattening the road grade.
+        for (std::size_t k = i; k < j; ++k) {
+            const Point shifted = path[k] + right * dot(path[j] - path[k], right);
+            if (distance(shifted, path[j]) > 0.001f && distance(approach.back(), shifted) > 0.001f)
+                approach.push_back(shifted);
+        }
+        path.erase(path.begin() + begin, path.begin() + j);
+        path.insert(path.begin() + begin, approach.begin(), approach.end());
+        first = i = begin + approach.size();
+    }
+}
+
 } // namespace
 
 std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> route,
@@ -492,7 +571,9 @@ std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> rout
 
     const float shift = line.lane_change_distance_m;
     const float lead = std::max({line.lead_distance_m, truck.speed_mps * 10.0f, shift});
-    auto steps = select_lanes(map, route, best, lookahead + lead, lead);
+    const float margin = lead + max_jog_length;
+    float budget = lookahead + margin;
+    auto steps = select_lanes(map, route, best, budget, lead);
     plan_lane_changes(map, steps, lead, shift);
 
     std::vector<Point> path{best.position};
@@ -537,23 +618,25 @@ std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> rout
                 path.front() = on_trace;
                 if (changes) changes->push_back({on_trace, previous[k]});
                 for (std::size_t j = here.segment; j <= k; ++j)
-                    if (!append_point(path, previous[j], lookahead)) return path;
+                    if (!append_point(path, previous[j], budget)) break;
                 best.segment = join.segment;
                 break;
             }
         }
     }
     bool changing = false;
-    for (std::size_t i = 0; i < steps.size(); ++i) {
+    std::size_t unplanned = path.size() - 1;
+    for (std::size_t i = 0; i < steps.size() && budget > 0; ++i) {
         const auto& step = steps[i];
         const float start = i == 0 ? first_station : 0.0f;
         if (i && distance(path.back(), step.lane->points.front()) > 6.0f && !step.target) break;
         if (!step.target) {
             if (changing) { if (changes) changes->back().end = path.back(); changing = false; }
             for (std::size_t k = i == 0 ? best.segment : 0; k < step.lane->points.size(); ++k)
-                if (!append_point(path, step.lane->points[k], lookahead)) return path;
+                if (!append_point(path, step.lane->points[k], budget)) break;
             continue;
         }
+        advance_jogs(path, unplanned, truck.position, lead, shift);
         for (float station = start;; station = std::min(station + 1.0f, step.length)) {
             const float before_exit = step.length - station + step.distance_to_exit;
             const bool corrected = i < corrected_steps;
@@ -565,7 +648,7 @@ std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> rout
             const Point target = corresponding_point(*step.lane, *step.target, station);
             const Point point = source + (target - source) * blend;
             if (i == 0 && station == start) path.front() = point;
-            if (t > 0.001f && t < 0.999f) {
+            if (budget > margin && t > 0.001f && t < 0.999f) {
                 if (!changing && changes) changes->push_back({point, point});
                 changing = true;
                 if (changes) changes->back().end = point;
@@ -573,11 +656,16 @@ std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> rout
                 if (changes) changes->back().end = point;
                 changing = false;
             }
-            if (!append_point(path, point, lookahead)) return path;
+            if (!append_point(path, point, budget)) break;
             if (station >= step.length) break;
         }
+        unplanned = path.size() - 1;
     }
-    return path;
+    advance_jogs(path, unplanned, truck.position, lead, shift);
+    std::vector<Point> visible{path.front()};
+    for (std::size_t i = 1; i < path.size(); ++i)
+        if (!append_point(visible, path[i], lookahead)) break;
+    return visible;
 }
 
 void RibbonSmoother::reset() {

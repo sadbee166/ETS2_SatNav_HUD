@@ -230,6 +230,59 @@ int main(int argc, char** argv) {
     const NodeId prefab_route[] = {20, 21, 22};
     build_trace(prefab, prefab_route, {{0, 0, 20}, {0, 0, 1}}, 150, {}, &changes);
     require(changes.empty(), "parallel prefab curves must not be treated as lane-change corridors");
+    // Only one connector exists. Its sideways jog cannot be avoided by lane selection.
+    MapGraph jog;
+    jog.add({20, 21, {{0, 0, 0}, {0, 0, 250}}});
+    jog.add({21, 22, {{0, 0, 250}, {0, 0, 300}, {2, 0, 303}, {4, 0, 306},
+                      {4, 0, 350}, {4, 0, 500}}, false});
+    const auto early = build_trace(jog, prefab_route, {{0, 0, 0}, {0, 0, 1}, 10}, 150);
+    require(std::abs(early.back().x - 2) < 0.01f,
+            "an offscreen junction jog should be halfway across after 50 m of diagonal");
+    const auto corrected = build_trace(jog, prefab_route, {{0, 0, 0}, {0, 0, 1}, 10}, 400);
+    for (std::size_t i = 1; i < corrected.size(); ++i) {
+        const auto a = corrected[i-1], b = corrected[i];
+        require(std::abs(b.x-a.x) <= 0.041f * (b.z-a.z), "no last-second jog or counter-steer");
+    }
+    require(near(corrected.back().x, 4) && near(corrected.back().z, 399.92f),
+            "clip to the visible distance after correcting the path");
+    const auto moving = build_trace(jog, prefab_route, {{2, 0, 150}, {0, 0, 1}, 10}, 60, corrected);
+    require(near(moving.front().x, 2) && near(moving.back().x, 4),
+            "following the diagonal must not push its endpoint down the road");
+    build_trace(highway, highway_route, {{0, 0, 0}, {0, 0, 1}, 10}, 180, {}, &changes);
+    require(changes.empty(), "offscreen lane changes must not paint the end of the visible line green");
+    MapGraph sampled;
+    sampled.add({20, 21, {{0, 0, 0}, {300, 0, 0}}});
+    Lane connector{21, 22, {{300, 0, 0}}, false};
+    for (float dz : {0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.4f, 0.3f, 0.2f, 0.1f}) {
+        const auto last = connector.points.back();
+        connector.points.push_back({last.x + 2, 0, last.z - dz});
+    }
+    connector.points.push_back({400, 0, -2.5f});
+    sampled.add(connector);
+    const auto left = build_trace(sampled, prefab_route, {{0, 0, 0}, {1, 0, 0}, 25}, 90, {}, nullptr, {120, 80});
+    require(std::abs(left.back().z + 1.25f) < 0.01f,
+            "detect cumulative sideways motion on dense left merges with speed extension and custom shift");
+    MapGraph successive;
+    successive.add({20, 21, {{0, 0, 0}, {0, 0, 150}, {4, 0, 150}, {4, 0, 320},
+                             {0, 0, 325}, {0, 0, 350}}, false});
+    successive.add({21, 22, {{0, 0, 350}, {2, 0, 355}, {7, 0, 357}, {70, 0, 357}}, false});
+    const auto sequence = build_trace(successive, prefab_route, {{0, 0, 0}, {0, 0, 1}, 8},
+                                      500, {}, nullptr, {100, 50});
+    bool first_shift = false, second_shift = false, corner = false;
+    for (const auto& p : sequence) {
+        if (near(p.z, 100) && near(p.x, 4)) first_shift = true;
+        if (near(p.z, 270) && near(p.x, 0)) second_shift = true;
+        if (near(p.z, 355) && near(p.x, 2)) corner = true;
+    }
+    require(first_shift && second_shift && corner,
+            "advance both lateral steps while retaining the mapped right turn");
+    MapGraph crest;
+    crest.add({20, 21, {{0, 0, 0}, {0, 0, 200}, {2, 0.5f, 210}, {4, 0, 220}, {4, 0, 300}}});
+    const auto graded = build_trace(crest, prefab_route, {{0, 0, 0}, {0, 0, 1}, 10}, 260);
+    bool kept_crest = false;
+    for (const auto& p : graded)
+        if (near(p.z, 210) && near(p.x, 4) && near(p.y, 0.5f)) kept_crest = true;
+    require(kept_crest, "correct only the lateral component of an elevated connector");
     // ETS2 exports a late merge as a fully connected prefab curve. The
     // driver should use the through lane before reaching the prefab.
     MapGraph merge;
