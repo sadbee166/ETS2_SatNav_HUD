@@ -1,0 +1,454 @@
+#include "hud/windscreen_hud.hpp"
+
+#include <windows.h>
+#include <d3d11.h>
+#include <dxgi.h>
+#include <MinHook.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <vector>
+
+#include "hud/dx11_windscreen_renderer.hpp"
+#include "hud/hud_model.hpp"
+#include "hud/windscreen_math.hpp"
+
+namespace hud {
+
+namespace {
+
+using EndFrameFn = std::uint64_t(__fastcall*)(void*, std::uint64_t, std::uint64_t, std::uint64_t);
+using ReleaseBackbufferFn = void(__fastcall*)(void*, std::uint64_t);
+using SwapchainPresentFn = std::uint64_t(__fastcall*)(void*, std::uint64_t, std::uint64_t, std::uint64_t);
+using SwapchainGetSlotFn = void*(__fastcall*)(void*, int);
+using ReShadeUpdateFn = void(__cdecl*)(void*);
+
+EndFrameFn g_orig_end_frame = nullptr;
+ReleaseBackbufferFn g_orig_release_bb = nullptr;
+SwapchainPresentFn g_orig_sc_present = nullptr;
+ReShadeUpdateFn g_orig_reshade_update = nullptr;
+
+void* g_end_frame_target = nullptr;
+void* g_release_bb_target = nullptr;
+void* g_sc_present_target = nullptr;
+void* g_reshade_update_target = nullptr;
+HMODULE g_reshade_module = nullptr;
+std::uint32_t g_sc_host_offset = 0x958;
+
+std::mutex g_state_mutex;
+std::mutex g_render_mutex;
+std::mutex g_hook_mutex;
+std::atomic<bool> g_enabled{false};
+std::atomic<bool> g_shutting_down{false};
+std::atomic<bool> g_sc_present_hooked{false};
+std::atomic<int> g_in_flight{0};
+std::atomic<std::uint64_t> g_present_calls{0};
+std::atomic<std::uint64_t> g_draw_calls{0};
+std::atomic<std::uint64_t> g_reshade_draw_calls{0};
+WindscreenHud::LogFn g_logger = nullptr;
+ULONGLONG g_last_diag_ms = 0;
+
+void hud_log(const std::string& msg) {
+    if (g_logger) g_logger(msg.c_str());
+}
+
+TelemetrySnapshot g_telemetry{};
+CameraSnapshot g_camera{};
+WindscreenMount g_mount{};
+Dx11WindscreenRenderer g_renderer;
+std::string g_render_error;
+
+struct PendingHudDraw {
+    IDXGISwapChain* swap_chain = nullptr;
+    HudFrameState frame;
+    ProjectedQuad quad;
+    float opacity = 0.0f;
+};
+
+// The manual effect runtime is invoked synchronously inside the game's Present.
+thread_local const PendingHudDraw* g_pending_draw = nullptr;
+
+const auto g_start_time = std::chrono::steady_clock::now();
+
+double elapsed_seconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start_time).count();
+}
+
+// Wildcard byte pattern scan (-1 = wildcard) over the main executable's .text section.
+void* scan_text_unique(const std::vector<int>& pattern) {
+    auto* base = reinterpret_cast<const std::uint8_t*>(GetModuleHandleW(nullptr));
+    if (!base) return nullptr;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return nullptr;
+
+    const auto* sec = IMAGE_FIRST_SECTION(nt);
+    const std::uint8_t* text = nullptr;
+    std::size_t text_size = 0;
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+        if (std::memcmp(sec[i].Name, ".text", 5) == 0) {
+            text = base + sec[i].VirtualAddress;
+            text_size = sec[i].Misc.VirtualSize;
+            break;
+        }
+    }
+    if (!text || text_size < pattern.size()) return nullptr;
+
+    void* match = nullptr;
+    const std::size_t limit = text_size - pattern.size();
+    for (std::size_t i = 0; i <= limit; ++i) {
+        bool ok = true;
+        for (std::size_t j = 0; j < pattern.size(); ++j) {
+            if (pattern[j] >= 0 && text[i + j] != static_cast<std::uint8_t>(pattern[j])) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) {
+            if (match) return nullptr; // ambiguous
+            match = const_cast<std::uint8_t*>(text + i);
+        }
+    }
+    return match;
+}
+
+IDXGISwapChain* extract_swapchain(void* sc_host) {
+    if (!sc_host) return nullptr;
+    auto** vtable = *reinterpret_cast<void***>(sc_host);
+    if (!vtable) return nullptr;
+    auto get_slot = reinterpret_cast<SwapchainGetSlotFn>(vtable[0xA0 / sizeof(void*)]);
+    if (!get_slot) return nullptr;
+    void* slot = get_slot(sc_host, 0);
+    if (!slot) return nullptr;
+    return *reinterpret_cast<IDXGISwapChain**>(static_cast<std::uint8_t*>(slot) + 0x28);
+}
+
+void draw_hud(const PendingHudDraw& draw) {
+    std::lock_guard lock(g_render_mutex);
+    if (g_shutting_down.load(std::memory_order_acquire)) return;
+
+    std::string error;
+    if (g_renderer.render_to_swapchain(draw.swap_chain, draw.frame, draw.quad, draw.opacity, &error)) {
+        g_draw_calls.fetch_add(1, std::memory_order_relaxed);
+        g_render_error.clear();
+    } else if (g_render_error != error) {
+        g_render_error = error;
+        hud_log("HUD draw failed: " + error);
+    }
+}
+
+void __cdecl hooked_reshade_update(void* runtime) {
+    g_in_flight.fetch_add(1, std::memory_order_acq_rel);
+    g_orig_reshade_update(runtime);
+    if (g_pending_draw) {
+        const auto* draw = g_pending_draw;
+        g_pending_draw = nullptr;
+        // DLSS's manual ReShade pass first replaces the backbuffer with the
+        // HUD-less scene. Draw after the effects so the subsequent copy and
+        // recomposition retain the windscreen HUD.
+        g_reshade_draw_calls.fetch_add(1, std::memory_order_relaxed);
+        draw_hud(*draw);
+    }
+    g_in_flight.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+void install_manual_reshade_hook() {
+    if (!GetModuleHandleExW(0, L"ReShade64.dll", &g_reshade_module)) return;
+    auto* target = reinterpret_cast<void*>(GetProcAddress(g_reshade_module, "ReShadeUpdateAndPresentEffectRuntime"));
+    if (target && MH_CreateHook(target, &hooked_reshade_update,
+                                reinterpret_cast<void**>(&g_orig_reshade_update)) == MH_OK) {
+        if (MH_EnableHook(target) == MH_OK) {
+            g_reshade_update_target = target;
+            hud_log("HUD hooked manual ReShade render completion");
+            return;
+        }
+        MH_RemoveHook(target);
+    }
+    FreeLibrary(g_reshade_module);
+    g_reshade_module = nullptr;
+    hud_log("HUD could not hook manual ReShade render completion");
+}
+
+std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std::uint64_t a3, std::uint64_t a4) {
+    g_in_flight.fetch_add(1, std::memory_order_acq_rel);
+    g_present_calls.fetch_add(1, std::memory_order_relaxed);
+    PendingHudDraw pending;
+    const auto* previous_pending = g_pending_draw;
+    g_pending_draw = nullptr;
+    if (g_enabled.load(std::memory_order_acquire) && !g_shutting_down.load(std::memory_order_acquire)) {
+        TelemetrySnapshot telemetry;
+        CameraSnapshot camera;
+        WindscreenMount mount;
+        {
+            std::lock_guard lock(g_state_mutex);
+            telemetry = g_telemetry;
+            camera = g_camera;
+            mount = g_mount;
+        }
+        const ProjectedQuad quad = camera.valid ? project_windscreen_quad(telemetry, camera, mount) : ProjectedQuad{};
+        if (camera.valid && telemetry.electric_enabled && quad.visible) {
+            IDXGISwapChain* swap_chain = extract_swapchain(sc_host);
+            if (swap_chain) {
+                pending = {swap_chain, build_hud_state(telemetry, elapsed_seconds()), quad, mount.opacity};
+                if (g_reshade_update_target) g_pending_draw = &pending;
+                // The normal game's present remains the draw point until a
+                // manual ReShade callback has actually been observed.
+                if (g_reshade_draw_calls.load(std::memory_order_relaxed) == 0) draw_hud(pending);
+            }
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (now - g_last_diag_ms >= 3000) {
+            g_last_diag_ms = now;
+            IDXGISwapChain* sc = extract_swapchain(sc_host);
+            char buf[768]{};
+            const auto& c0 = quad.clip_vertices[0];
+            const auto& c2 = quad.clip_vertices[2];
+            std::snprintf(
+                buf, sizeof(buf),
+                "HUD diag: present=%llu draws=%llu reshade=%llu sc=%p cam=%d fov=%.1f elec=%d vis=%d "
+                "cpos=(%.1f,%.1f,%.1f) cq=(%.2f,%.2f,%.2f,%.2f) tpos=(%.1f,%.1f,%.1f) tq=(%.2f,%.2f,%.2f,%.2f) "
+                "scs=(%.2f,%.2f,%.2f) sector=(%d,%d) cabin=(%.2f,%.2f,%.2f) head=(%.2f,%.2f,%.2f) "
+                "tl=(%.2f,%.2f,w=%.2f) br=(%.2f,%.2f,w=%.2f)",
+                static_cast<unsigned long long>(g_present_calls.load(std::memory_order_relaxed)),
+                static_cast<unsigned long long>(g_draw_calls.load(std::memory_order_relaxed)),
+                static_cast<unsigned long long>(g_reshade_draw_calls.load(std::memory_order_relaxed)),
+                static_cast<void*>(sc), camera.valid ? 1 : 0, camera.fov_deg,
+                telemetry.electric_enabled ? 1 : 0, quad.visible ? 1 : 0,
+                camera.position.x, camera.position.y, camera.position.z,
+                camera.rotation.w, camera.rotation.x, camera.rotation.y, camera.rotation.z,
+                camera.truck_position.x, camera.truck_position.y, camera.truck_position.z,
+                camera.truck_rotation.w, camera.truck_rotation.x, camera.truck_rotation.y, camera.truck_rotation.z,
+                telemetry.truck_world_position.x, telemetry.truck_world_position.y, telemetry.truck_world_position.z,
+                camera.sector_x, camera.sector_z,
+                telemetry.cabin_position.x, telemetry.cabin_position.y, telemetry.cabin_position.z,
+                telemetry.head_position.x, telemetry.head_position.y, telemetry.head_position.z,
+                c0.w > 1e-4f ? c0.x / c0.w : c0.x, c0.w > 1e-4f ? c0.y / c0.w : c0.y, c0.w,
+                c2.w > 1e-4f ? c2.x / c2.w : c2.x, c2.w > 1e-4f ? c2.y / c2.w : c2.y, c2.w);
+            hud_log(buf);
+        }
+    }
+    const std::uint64_t ret = g_orig_sc_present(sc_host, a2, a3, a4);
+    g_pending_draw = previous_pending;
+    g_in_flight.fetch_sub(1, std::memory_order_acq_rel);
+    return ret;
+}
+
+std::uint64_t __fastcall hooked_end_frame(void* renderer, std::uint64_t a2, std::uint64_t a3, std::uint64_t a4) {
+    g_in_flight.fetch_add(1, std::memory_order_acq_rel);
+    if (!g_sc_present_hooked.load(std::memory_order_acquire) &&
+        !g_shutting_down.load(std::memory_order_acquire) && renderer) {
+        std::lock_guard hlock(g_hook_mutex);
+        if (!g_sc_present_hooked.load(std::memory_order_relaxed) &&
+            !g_shutting_down.load(std::memory_order_acquire)) {
+            void* sc_host = *reinterpret_cast<void**>(static_cast<std::uint8_t*>(renderer) + g_sc_host_offset);
+            if (sc_host) {
+                auto** vtable = *reinterpret_cast<void***>(sc_host);
+                void* sc_present = vtable ? vtable[0x88 / sizeof(void*)] : nullptr;
+                if (sc_present &&
+                    MH_CreateHook(sc_present, &hooked_sc_present, reinterpret_cast<void**>(&g_orig_sc_present)) == MH_OK &&
+                    MH_EnableHook(sc_present) == MH_OK) {
+                    g_sc_present_target = sc_present;
+                    g_sc_present_hooked.store(true, std::memory_order_release);
+                    hud_log("HUD hooked Prism3D swapchain present");
+                }
+            }
+        }
+    }
+    const std::uint64_t ret = g_orig_end_frame(renderer, a2, a3, a4);
+    g_in_flight.fetch_sub(1, std::memory_order_acq_rel);
+    return ret;
+}
+
+void __fastcall hooked_release_bb(void* renderer, std::uint64_t a2) {
+    g_in_flight.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::lock_guard rlock(g_render_mutex);
+        g_renderer.on_before_resize();
+    }
+    g_orig_release_bb(renderer, a2);
+    g_in_flight.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+} // namespace
+
+CameraPropsReader::~CameraPropsReader() {
+    close();
+}
+
+bool CameraPropsReader::read(CameraSnapshot& out) {
+    if (!view_) {
+        mapping_ = OpenFileMappingW(FILE_MAP_READ, FALSE, L"Local\\ETS2LACameraProps");
+        if (!mapping_) {
+            out = {};
+            return false;
+        }
+        view_ = MapViewOfFile(mapping_, FILE_MAP_READ, 0, 0, sizeof(RawCameraProps));
+        if (!view_) {
+            close();
+            out = {};
+            return false;
+        }
+    }
+    RawCameraProps raw{};
+    std::memcpy(&raw, view_, sizeof(RawCameraProps));
+    out = decode_camera_props(raw);
+    return out.valid;
+}
+
+void CameraPropsReader::close() {
+    if (view_) UnmapViewOfFile(view_);
+    if (mapping_) CloseHandle(mapping_);
+    view_ = nullptr;
+    mapping_ = nullptr;
+}
+
+WindscreenHud::~WindscreenHud() {
+    shutdown();
+}
+
+bool WindscreenHud::install(std::string* error) {
+    if (installed_) return true;
+
+    // Locate Prism3D's DX11 end-of-frame and backbuffer-release functions directly
+    // in eurotrucks2.exe without creating a dummy DX11 window/swapchain (which
+    // conflicts with ets2_dlss / NVIDIA Streamline / ReShade hooks).
+    const std::vector<int> end_frame_pat = {
+        0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9,
+        0xe8, -1, -1, -1, -1,
+        0x0f, 0xb6, 0x83, -1, -1, -1, -1,
+        0x33, 0xff, 0x84, 0xc0, 0x74, 0x18,
+        0x48, 0x8b, 0x8b, -1, -1, -1, -1,
+        0x48, 0x8b, 0x01, 0xff, 0x90, 0x88, 0x00, 0x00, 0x00
+    };
+    const std::vector<int> release_bb_pat = {
+        0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x40,
+        0x0f, 0xb7, 0x81, -1, -1, -1, -1,
+        0x48, 0x8b, 0xf9, 0xb9, 0xff, 0xff, 0x00, 0x00,
+        0xbe, 0xff, 0xff, 0xff, 0xff, 0x8b, 0xd6
+    };
+
+    g_end_frame_target = scan_text_unique(end_frame_pat);
+    g_release_bb_target = scan_text_unique(release_bb_pat);
+    if (!g_end_frame_target || !g_release_bb_target) {
+        if (error) *error = "Could not locate Prism3D DX11 presentation hooks in this game build";
+        return false;
+    }
+
+    // Read the swapchain-host struct offset directly from `mov rcx, [rbx + disp32]` at +34.
+    std::memcpy(&g_sc_host_offset, static_cast<const std::uint8_t*>(g_end_frame_target) + 34, sizeof(g_sc_host_offset));
+
+    const MH_STATUS mh_init = MH_Initialize();
+    if (mh_init == MH_OK) {
+        owns_minhook_ = true;
+    } else if (mh_init != MH_ERROR_ALREADY_INITIALIZED) {
+        if (error) *error = "MH_Initialize failed for windscreen HUD";
+        return false;
+    }
+
+    g_shutting_down.store(false, std::memory_order_release);
+    g_sc_present_hooked.store(false, std::memory_order_release);
+    g_reshade_draw_calls.store(0, std::memory_order_relaxed);
+    install_manual_reshade_hook();
+
+    if (MH_CreateHook(g_end_frame_target, &hooked_end_frame, reinterpret_cast<void**>(&g_orig_end_frame)) != MH_OK ||
+        MH_CreateHook(g_release_bb_target, &hooked_release_bb, reinterpret_cast<void**>(&g_orig_release_bb)) != MH_OK ||
+        MH_EnableHook(g_end_frame_target) != MH_OK ||
+        MH_EnableHook(g_release_bb_target) != MH_OK) {
+        if (error) *error = "Failed to install Prism3D DX11 presentation hooks";
+        shutdown();
+        return false;
+    }
+
+    installed_ = true;
+    return true;
+}
+
+void WindscreenHud::shutdown() {
+    g_enabled.store(false, std::memory_order_release);
+    g_shutting_down.store(true, std::memory_order_release);
+    camera_reader_.close();
+
+    {
+        std::lock_guard hlock(g_hook_mutex);
+        if (g_sc_present_target) {
+            MH_DisableHook(g_sc_present_target);
+            MH_RemoveHook(g_sc_present_target);
+            g_sc_present_target = nullptr;
+        }
+        g_sc_present_hooked.store(false, std::memory_order_release);
+    }
+    if (g_end_frame_target) {
+        MH_DisableHook(g_end_frame_target);
+        MH_RemoveHook(g_end_frame_target);
+        g_end_frame_target = nullptr;
+    }
+    if (g_release_bb_target) {
+        MH_DisableHook(g_release_bb_target);
+        MH_RemoveHook(g_release_bb_target);
+        g_release_bb_target = nullptr;
+    }
+    if (g_reshade_update_target) {
+        MH_DisableHook(g_reshade_update_target);
+        MH_RemoveHook(g_reshade_update_target);
+        g_reshade_update_target = nullptr;
+    }
+
+    for (int i = 0; i < 200 && g_in_flight.load(std::memory_order_acquire) > 0; ++i) {
+        Sleep(1);
+    }
+    {
+        std::lock_guard rlock(g_render_mutex);
+        g_renderer.shutdown();
+    }
+    if (g_reshade_module) {
+        FreeLibrary(g_reshade_module);
+        g_reshade_module = nullptr;
+    }
+
+    if (owns_minhook_) {
+        MH_Uninitialize();
+        owns_minhook_ = false;
+    }
+    installed_ = false;
+}
+
+void WindscreenHud::set_enabled(bool enabled) {
+    g_enabled.store(enabled, std::memory_order_release);
+}
+
+bool WindscreenHud::is_enabled() const {
+    return g_enabled.load(std::memory_order_acquire);
+}
+
+void WindscreenHud::set_logger(LogFn fn) {
+    g_logger = fn;
+}
+
+void WindscreenHud::set_mount(const WindscreenMount& mount) {
+    std::lock_guard lock(g_state_mutex);
+    g_mount = mount;
+}
+
+WindscreenMount WindscreenHud::mount() const {
+    std::lock_guard lock(g_state_mutex);
+    return g_mount;
+}
+
+void WindscreenHud::update(const TelemetrySnapshot& telemetry, const CameraSnapshot& camera) {
+    std::lock_guard lock(g_state_mutex);
+    g_telemetry = telemetry;
+    g_camera = camera;
+}
+
+void WindscreenHud::update(const TelemetrySnapshot& telemetry) {
+    CameraSnapshot cam{};
+    camera_reader_.read(cam);
+    update(telemetry, cam);
+}
+
+} // namespace hud

@@ -1,0 +1,388 @@
+#include <windows.h>
+#include <d3d11.h>
+#include <dxgi.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <numbers>
+#include <string>
+#include <vector>
+
+#include "hud/dx11_windscreen_renderer.hpp"
+#include "hud/hud_model.hpp"
+#include "hud/windscreen_math.hpp"
+
+namespace {
+
+constexpr UINT kDefaultWidth = 1280;
+constexpr UINT kDefaultHeight = 720;
+
+struct PreviewApp {
+    UINT width = kDefaultWidth;
+    UINT height = kDefaultHeight;
+    bool resized = false;
+    bool dragging = false;
+    POINT last_mouse{};
+    float head_yaw_rad = 0.0f;
+    float head_pitch_rad = 0.0f;
+    int scenario = 0; // 0=auto-cycle, 1..4=locked scenario
+    bool quit = false;
+};
+
+PreviewApp g_app;
+
+LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED) {
+            g_app.width = LOWORD(lp);
+            g_app.height = HIWORD(lp);
+            g_app.resized = true;
+        }
+        return 0;
+    case WM_LBUTTONDOWN:
+        g_app.dragging = true;
+        g_app.last_mouse = {static_cast<LONG>(static_cast<short>(LOWORD(lp))),
+                            static_cast<LONG>(static_cast<short>(HIWORD(lp)))};
+        SetCapture(hwnd);
+        return 0;
+    case WM_LBUTTONUP:
+        g_app.dragging = false;
+        ReleaseCapture();
+        return 0;
+    case WM_MOUSEMOVE:
+        if (g_app.dragging) {
+            const POINT cur{static_cast<LONG>(static_cast<short>(LOWORD(lp))),
+                            static_cast<LONG>(static_cast<short>(HIWORD(lp)))};
+            g_app.head_yaw_rad = std::clamp(g_app.head_yaw_rad - (cur.x - g_app.last_mouse.x) * 0.004f, -0.75f, 0.75f);
+            g_app.head_pitch_rad = std::clamp(g_app.head_pitch_rad - (cur.y - g_app.last_mouse.y) * 0.004f, -0.45f, 0.45f);
+            g_app.last_mouse = cur;
+        }
+        return 0;
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) { g_app.quit = true; PostQuitMessage(0); }
+        else if (wp == '0') g_app.scenario = 0;
+        else if (wp == '1') g_app.scenario = 1;
+        else if (wp == '2') g_app.scenario = 2;
+        else if (wp == '3') g_app.scenario = 3;
+        else if (wp == '4') g_app.scenario = 4;
+        else if (wp == 'R') { g_app.head_yaw_rad = 0.0f; g_app.head_pitch_rad = 0.0f; }
+        return 0;
+    case WM_DESTROY:
+        g_app.quit = true;
+        PostQuitMessage(0);
+        return 0;
+    default:
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+hud::TelemetrySnapshot make_simulated_telemetry(double t_sec, int forced_scenario) {
+    hud::TelemetrySnapshot s{};
+    s.electric_enabled = true;
+    s.engine_enabled = true;
+    s.rpm_limit = 2400.0f;
+    s.retarder_steps = 5;
+    s.navigation_distance_m = 142300.0f;
+    s.navigation_time_s = 6480.0f;
+    s.speed_limit_mps = 80.0f / 3.6f;
+
+    const int mode = forced_scenario > 0
+        ? forced_scenario
+        : (1 + (static_cast<int>(t_sec / 5.0) % 4));
+    const float phase = static_cast<float>(std::fmod(t_sec, 5.0) / 5.0);
+
+    if (mode == 1) {
+        // Hard acceleration through gears into shift lights
+        s.speed_mps = (52.0f + 46.0f * phase) / 3.6f;
+        s.displayed_gear = 8 + static_cast<int>(phase * 3.0f);
+        s.engine_rpm = 1350.0f + 1020.0f * std::fmod(phase * 2.2f + 0.35f, 1.0f);
+        s.throttle = 0.94f;
+        s.heading_deg = 12.0f + 15.0f * std::sin(static_cast<float>(t_sec) * 0.4f);
+        s.pitch_rad = 0.045f;
+        s.roll_rad = -0.025f;
+        s.local_velocity_mps = {0.4f, 0.2f, -s.speed_mps};
+        s.local_acceleration_mps2 = {1.1f, 0.0f, -4.8f};
+    } else if (mode == 2) {
+        // Highway cruise slightly above speed limit with cruise bug & blinker
+        s.speed_mps = (86.0f + 4.0f * std::sin(static_cast<float>(t_sec))) / 3.6f;
+        s.cruise_control_mps = 85.0f / 3.6f;
+        s.displayed_gear = 12;
+        s.engine_rpm = 1480.0f;
+        s.throttle = 0.42f;
+        s.heading_deg = 356.0f + 8.0f * std::sin(static_cast<float>(t_sec) * 0.5f);
+        s.pitch_rad = 0.02f * std::sin(static_cast<float>(t_sec));
+        s.roll_rad = 0.03f * std::cos(static_cast<float>(t_sec));
+        s.local_velocity_mps = {0.2f, 0.0f, -s.speed_mps};
+        s.local_acceleration_mps2 = {0.9f, 0.0f, -0.3f};
+        s.blinker_left = std::fmod(t_sec, 0.8) < 0.4;
+        s.high_beam = true;
+    } else if (mode == 3) {
+        // Mountain descent: banking, pitch, G-load, retarder + engine brake
+        s.speed_mps = 68.0f / 3.6f;
+        s.displayed_gear = 9;
+        s.engine_rpm = 2060.0f;
+        s.brake = 0.52f;
+        s.retarder_level = 3;
+        s.motor_brake = true;
+        s.heading_deg = 245.0f + 22.0f * std::sin(static_cast<float>(t_sec) * 0.6f);
+        s.pitch_rad = -0.095f;
+        s.roll_rad = 0.14f * std::sin(static_cast<float>(t_sec) * 0.8f);
+        s.local_velocity_mps = {1.8f, -1.6f, -s.speed_mps};
+        s.local_acceleration_mps2 = {5.8f, 0.0f, 5.2f};
+        s.navigation_distance_m = 840.0f;
+        s.navigation_time_s = 720.0f;
+    } else {
+        // Redline & warning annunciators check
+        s.speed_mps = 92.0f / 3.6f;
+        s.displayed_gear = 11;
+        s.engine_rpm = 2320.0f;
+        s.throttle = 1.0f;
+        s.heading_deg = 88.0f;
+        s.pitch_rad = 0.06f;
+        s.roll_rad = -0.07f;
+        s.local_velocity_mps = {-1.1f, 0.5f, -s.speed_mps};
+        s.local_acceleration_mps2 = {-4.4f, 0.0f, -6.2f};
+        s.air_pressure_warning = true;
+        s.fuel_warning = true;
+        s.blinker_right = true;
+    }
+    return s;
+}
+
+hud::CameraSnapshot make_simulated_camera(const hud::TelemetrySnapshot& t, UINT w, UINT h) {
+    hud::CameraSnapshot cam{};
+    cam.valid = true;
+    cam.fov_deg = 52.0f;
+    const float aspect = static_cast<float>(w) / static_cast<float>(std::max<UINT>(1, h));
+    cam.position = {
+        t.cabin_position.x + t.head_position.x,
+        t.cabin_position.y + t.head_position.y,
+        t.cabin_position.z + t.head_position.z
+    };
+    cam.rotation = hud::quat_from_euler_yxz(g_app.head_yaw_rad, g_app.head_pitch_rad, 0.0f);
+    cam.projection = hud::make_perspective_rh_zo(cam.fov_deg * std::numbers::pi_v<float> / 180.0f,
+                                                 aspect, 0.05f, 500.0f);
+    cam.truck_position = {0.0f, 0.0f, 0.0f};
+    cam.truck_rotation = {1.0f, 0.0f, 0.0f, 0.0f};
+    return cam;
+}
+
+bool save_backbuffer_bmp(ID3D11Device* device, ID3D11DeviceContext* context,
+                         ID3D11Texture2D* backbuffer, const std::string& path) {
+    D3D11_TEXTURE2D_DESC desc{};
+    backbuffer->GetDesc(&desc);
+
+    D3D11_TEXTURE2D_DESC staging_desc = desc;
+    staging_desc.Usage = D3D11_USAGE_STAGING;
+    staging_desc.BindFlags = 0;
+    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    staging_desc.MiscFlags = 0;
+
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(device->CreateTexture2D(&staging_desc, nullptr, &staging))) return false;
+    context->CopyResource(staging.Get(), backbuffer);
+
+    D3D11_MAPPED_SUBRESOURCE map{};
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return false;
+
+    const std::uint32_t w = desc.Width;
+    const std::uint32_t h = desc.Height;
+    const std::uint32_t row_bytes = w * 3;
+    const std::uint32_t pad = (4 - (row_bytes % 4)) % 4;
+    const std::uint32_t img_size = (row_bytes + pad) * h;
+
+    std::ofstream out(path, std::ios::binary);
+    if (!out) {
+        context->Unmap(staging.Get(), 0);
+        return false;
+    }
+
+    const std::uint8_t file_hdr[14] = {
+        'B', 'M',
+        static_cast<std::uint8_t>((54 + img_size) & 0xFF),
+        static_cast<std::uint8_t>(((54 + img_size) >> 8) & 0xFF),
+        static_cast<std::uint8_t>(((54 + img_size) >> 16) & 0xFF),
+        static_cast<std::uint8_t>(((54 + img_size) >> 24) & 0xFF),
+        0, 0, 0, 0, 54, 0, 0, 0
+    };
+    std::uint8_t info_hdr[40]{};
+    info_hdr[0] = 40;
+    std::memcpy(info_hdr + 4, &w, 4);
+    std::memcpy(info_hdr + 8, &h, 4);
+    info_hdr[12] = 1;
+    info_hdr[14] = 24;
+    std::memcpy(info_hdr + 20, &img_size, 4);
+
+    out.write(reinterpret_cast<const char*>(file_hdr), 14);
+    out.write(reinterpret_cast<const char*>(info_hdr), 40);
+
+    std::vector<std::uint8_t> row(row_bytes + pad, 0);
+    const auto* src = static_cast<const std::uint8_t*>(map.pData);
+    const bool is_bgra = (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+
+    for (std::uint32_t y = 0; y < h; ++y) {
+        const std::uint8_t* line = src + (h - 1 - y) * map.RowPitch;
+        for (std::uint32_t x = 0; x < w; ++x) {
+            if (is_bgra) {
+                row[x * 3 + 0] = line[x * 4 + 0];
+                row[x * 3 + 1] = line[x * 4 + 1];
+                row[x * 3 + 2] = line[x * 4 + 2];
+            } else {
+                row[x * 3 + 0] = line[x * 4 + 2];
+                row[x * 3 + 1] = line[x * 4 + 1];
+                row[x * 3 + 2] = line[x * 4 + 0];
+            }
+        }
+        out.write(reinterpret_cast<const char*>(row.data()), static_cast<std::streamsize>(row.size()));
+    }
+    context->Unmap(staging.Get(), 0);
+    return out.good();
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    std::string screenshot_path;
+    int cli_scenario = 0;
+    float cli_yaw_deg = 0.0f;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--screenshot" && i + 1 < argc) {
+            screenshot_path = argv[++i];
+        } else if (std::string(argv[i]) == "--scenario" && i + 1 < argc) {
+            cli_scenario = std::atoi(argv[++i]);
+        } else if (std::string(argv[i]) == "--yaw" && i + 1 < argc) {
+            cli_yaw_deg = static_cast<float>(std::atof(argv[++i]));
+        }
+    }
+    g_app.scenario = cli_scenario;
+    g_app.head_yaw_rad = cli_yaw_deg * std::numbers::pi_v<float> / 180.0f;
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_CLASSDC;
+    wc.lpfnWndProc = wnd_proc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"ETS2HudPreviewClass";
+    RegisterClassExW(&wc);
+
+    RECT rc{0, 0, static_cast<LONG>(kDefaultWidth), static_cast<LONG>(kDefaultHeight)};
+    AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
+    HWND hwnd = CreateWindowW(wc.lpszClassName,
+                              L"ETS2 Aircraft-Racing Windscreen HUD Preview (Drag: Head-Look | 1-4: Scenarios | 0: Auto | R: Reset)",
+                              WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+                              rc.right - rc.left, rc.bottom - rc.top,
+                              nullptr, nullptr, wc.hInstance, nullptr);
+    if (!hwnd) return 1;
+    if (screenshot_path.empty()) ShowWindow(hwnd, SW_SHOWDEFAULT);
+
+    DXGI_SWAP_CHAIN_DESC sd{};
+    sd.BufferCount = 2;
+    sd.BufferDesc.Width = kDefaultWidth;
+    sd.BufferDesc.Height = kDefaultHeight;
+    sd.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.OutputWindow = hwnd;
+    sd.SampleDesc.Count = 1;
+    sd.Windowed = TRUE;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+    Microsoft::WRL::ComPtr<IDXGISwapChain> swap_chain;
+    D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+    if (FAILED(D3D11CreateDeviceAndSwapChain(
+            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+            &fl, 1, D3D11_SDK_VERSION, &sd, &swap_chain, &device, nullptr, &context))) {
+        std::cerr << "Failed to create DX11 device/swapchain.\n";
+        return 1;
+    }
+
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
+    auto rebuild_rtv = [&]() {
+        rtv.Reset();
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> bb;
+        if (SUCCEEDED(swap_chain->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                            reinterpret_cast<void**>(bb.GetAddressOf())))) {
+            device->CreateRenderTargetView(bb.Get(), nullptr, &rtv);
+        }
+    };
+    rebuild_rtv();
+
+    hud::Dx11WindscreenRenderer renderer;
+    std::string err;
+    if (!renderer.init(device.Get(), context.Get(), &err)) {
+        std::cerr << "Renderer init failed: " << err << "\n";
+        return 1;
+    }
+
+    hud::WindscreenMount mount{};
+    mount.head_relative_offset = {0.0f, -0.01f, -0.82f};
+    mount.width_m = 0.88f;
+    mount.height_m = 0.495f;
+    mount.pitch_rake_rad = -0.10f;
+    mount.opacity = 0.96f;
+
+    const auto start = std::chrono::steady_clock::now();
+    int frame_count = 0;
+
+    while (!g_app.quit) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        if (g_app.resized && g_app.width > 0 && g_app.height > 0) {
+            g_app.resized = false;
+            renderer.on_before_resize();
+            rtv.Reset();
+            swap_chain->ResizeBuffers(0, g_app.width, g_app.height, DXGI_FORMAT_UNKNOWN, 0);
+            rebuild_rtv();
+        }
+
+        const double t_sec = screenshot_path.empty()
+            ? std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()
+            : 2.25;
+
+        const auto telemetry = make_simulated_telemetry(t_sec, g_app.scenario > 0 ? g_app.scenario : (screenshot_path.empty() ? 0 : 3));
+        const auto camera = make_simulated_camera(telemetry, g_app.width, g_app.height);
+        const auto frame = hud::build_hud_state(telemetry, t_sec);
+        const auto quad = hud::project_windscreen_quad(telemetry, camera, mount);
+
+        // Dark twilight cabin-windscreen backdrop
+        const float bg[4] = {0.045f, 0.062f, 0.090f, 1.0f};
+        ID3D11RenderTargetView* target = rtv.Get();
+        context->OMSetRenderTargets(1, &target, nullptr);
+        context->ClearRenderTargetView(target, bg);
+
+        if (frame.active && quad.visible &&
+            !renderer.render_to_swapchain(swap_chain.Get(), frame, quad, mount.opacity, &err)) {
+            std::cerr << "Renderer draw failed: " << err << "\n";
+            return 1;
+        }
+
+        if (!screenshot_path.empty() && frame_count >= 1) {
+            Microsoft::WRL::ComPtr<ID3D11Texture2D> bb;
+            swap_chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(bb.GetAddressOf()));
+            const bool saved = bb && save_backbuffer_bmp(device.Get(), context.Get(), bb.Get(), screenshot_path);
+            renderer.shutdown();
+            DestroyWindow(hwnd);
+            return saved ? 0 : 1;
+        }
+
+        swap_chain->Present(1, 0);
+        ++frame_count;
+    }
+
+    renderer.shutdown();
+    DestroyWindow(hwnd);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    return 0;
+}

@@ -1,0 +1,5 @@
+/build/
+/.nuget/
+/tools/MapPrep/bin/
+/tools/MapPrep/obj/
+__pycache__/

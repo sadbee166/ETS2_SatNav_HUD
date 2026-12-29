@@ -1,0 +1,9 @@
+[submodule "ETS2LA"]
+	path = ETS2LA
+	url = https://github.com/ETS2LA/ETS2LA.git
+[submodule "third_party/BackingLanePrediction"]
+	path = third_party/BackingLanePrediction
+	url = https://github.com/robertBojor/Reverse-Overlay---Guide-Lines---ATS.git
+[submodule "third_party/TruckLib"]
+	path = third_party/TruckLib
+	url = https://github.com/ETS2LA/TruckLib.git
