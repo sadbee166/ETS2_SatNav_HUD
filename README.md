@@ -56,12 +56,12 @@ From the repository root, run:
 
 ```powershell
 .\tools\build.ps1
-.\tools\install.ps1 -BundleRoot .\build\package -GameRoot 'E:\Games\Steam\steamapps\common\Euro Truck Simulator 2'
+.\build\package\Install.ps1
 ```
 
 The build also writes `build/ETS2-SatNav-0.1.zip`, which contains the game plugin, SDK, assets, MapPrep and its installer. The generated map cache is specific to the local game files and is prepared on installation.
 
-The installer prepares a geometry cache using the locally installed map. It then installs `ets2_satnav.dll` and its asset mod. Activate **ETS2 SatNav Driving Trace** in the in-game Mod Manager and select a SatNav destination. During gameplay, the plugin reads the cache and the live route directly from the game process; the map preparation tool has already exited.
+Enter your ETS2 installation folder when prompted. The installer prepares a geometry cache using the locally installed map. It then installs `ets2_satnav.dll` and its asset mod. Activate **ETS2 SatNav Driving Trace** in the in-game Mod Manager and select a SatNav destination. During gameplay, the plugin reads the cache and the live route directly from the game process; the map preparation tool has already exited.
 
 Re-run installation after changes to official map archives. The log is `Euro Truck Simulator 2/ets2_satnav.log` in the user's Documents folder.
 

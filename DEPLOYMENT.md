@@ -58,11 +58,10 @@ Stop if the build reports a failure. If deploying an already built release, proc
 From the repository root, run:
 
 ```powershell
-$gameRoot = 'E:\Games\Steam\steamapps\common\Euro Truck Simulator 2'
-.\tools\install.ps1 -BundleRoot .\build\package -GameRoot $gameRoot
+.\build\package\Install.ps1
 ```
 
-If using a different game installation, replace `$gameRoot`. If ETS2 uses a custom profile directory, additionally pass `-DocumentsRoot` with that directory's path.
+Enter the ETS2 installation folder when prompted. If ETS2 uses a custom profile directory, additionally pass `-DocumentsRoot` with that directory's path.
 
 The installer checks the game version, installs or verifies the matching ETS2LA SDK, rebuilds the navigation cache directly from the installed map and copies the plugin and mod. Cache generation can take several minutes depending on the installed map and DLCs. Wait until the script prints `Installed. Launch ETS2 and activate ETS2 SatNav Driving Trace in Mod Manager.`
 
@@ -82,6 +81,7 @@ The default `DocumentsRoot` is the Windows Documents folder followed by `Euro Tr
 Use the following PowerShell commands to compare the deployed files with the current package and read the cache header.
 
 ```powershell
+$gameRoot = Read-Host 'Enter the ETS2 installation folder'
 $pluginDir = Join-Path $gameRoot 'bin/win_x64/plugins'
 $documentsRoot = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Euro Truck Simulator 2'
 

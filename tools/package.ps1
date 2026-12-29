@@ -33,10 +33,10 @@ foreach ($dependency in Get-ChildItem -LiteralPath (Join-Path $root '.nuget/pack
 ETS2 SatNav Driving Trace 0.1 — Windows x64, ETS2 1.62.4.2
 
 1. Exit ETS2 and extract this ZIP into a folder.
-2. Run Install.ps1 from PowerShell with the game installation folder. The one-time map
+2. Run Install.ps1 from PowerShell and enter the game installation folder when prompted. The one-time map
    preparation step requires the .NET 10 runtime (https://dotnet.microsoft.com/download).
 
-   .\Install.ps1 -GameRoot 'E:\Games\Steam\steamapps\common\Euro Truck Simulator 2'
+   .\Install.ps1
 
 3. Launch ETS2, activate ETS2 SatNav Driving Trace in Mod Manager, and select a destination.
 

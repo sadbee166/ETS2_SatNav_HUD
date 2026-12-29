@@ -1,11 +1,14 @@
 param(
-    [Parameter(Mandatory)] [string] $GameRoot,
+    [string] $GameRoot,
     [string] $DocumentsRoot = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Euro Truck Simulator 2'),
     [string] $BundleRoot = $PSScriptRoot,
     [switch] $ReuseCache
 )
 
 $ErrorActionPreference = 'Stop'
+if (!$GameRoot) {
+    $GameRoot = (Read-Host 'Enter the ETS2 installation folder').Trim().Trim('"')
+}
 $BundleRoot = (Resolve-Path -LiteralPath $BundleRoot).Path
 $GameRoot = (Resolve-Path -LiteralPath $GameRoot).Path
 $executable = Join-Path $GameRoot 'bin/win_x64/eurotrucks2.exe'
