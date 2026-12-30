@@ -1,6 +1,6 @@
 # Keep the driving trace in lane through roundabouts
 
-**Status** — Proposed. Implementation awaits approval.
+**Status** — Candidate implemented and offline checks passed. Release awaits resolution of the single-path ambiguity and in-game verification.
 
 Keep the selected lane's bends through roundabout entries, circulating lanes and exits. Continue to anticipate genuine lane changes on straight roads, curved roads and motorway merges.
 
@@ -34,3 +34,29 @@ The installed cache uses `ETS2NAV2`. The workspace copy uses `ETS2NAV1` with ide
 ## Optional follow-up
 
 If the current cache cannot distinguish the conflicting maneuvers, investigate retaining prefab navigation curve identities and connectivity in MapPrep. Evaluate that separately before changing the cache or requiring a map rebuild.
+
+## Implementation and verification results
+
+The candidate confines `advance_jogs` to otherwise straight single-path corridors. It classifies complete selected lanes before editing their trace samples, including when the truck is already partway through a junction. Independent parallel road lanes continue to use the existing reference-lane stationing and 3D cross-section interpolation in `plan_lane_changes` and `corresponding_point`. A prefab with competing paths for the same node pair, or another exit from the same entrance, keeps its selected geometry. Raw corrections stop at protected spans and do not treat gaps between lane endpoints as mapped jogs.
+
+The initial roundabout entry regression failed against the baseline (`35d0cdc`). A separate shallow-exit regression failed against the first candidate, then passed after using junction entrance connectivity. The rebuilt `route_trace` suite passes, including both circulating lanes, four exit shapes, a moving pose, a departure maneuver, and unequal-radius road lanes with a banked shift spanning two road segments. All pre-existing route and ribbon assertions pass.
+
+Installed `ETS2NAV2` cache probe, same isolated selected paths, poses and 400 m lookahead for both builds:
+
+| Measurement | Baseline | Candidate |
+| --- | ---: | ---: |
+| Sharp-turn paths (1,654 prefab, 4 road) | 1,658 | 1,658 |
+| Raw trace deviations over 2 m | 1,414 | 0 |
+| Smoothed trace deviations over 2 m | 1,414 | 0 |
+| Maximum raw deviation | 13.995 m | 0.0025 m |
+| Maximum smoothed deviation | 14.006 m | 0.0933 m |
+| Raw deviation on `3152801781903654916 → 3152801526701228032` | 13.675 m | 0 m |
+| Smoothed deviation on the same path | 13.679 m | 0.0440 m |
+
+The recorded motorway, prefab and three-to-two merge routes produced identical raw points and lane-change cues in all 32 comparisons. These used each starting road lane, speeds of 10 and 25 m/s, lookaheads of 150 and 300 m, and the default driving-line settings. Local comparison source and results are in `build/roundprobe/compare.cpp`, `before.csv` and `after.csv`.
+
+### Remaining single-path ambiguity
+
+The existing `jog` fixture requires advancing a single connected lateral deflection on an otherwise straight prefab. A traffic-island deflection can have the same incoming road, connector points, outgoing heading and directed nodes, with no competing exit in the cache. Those two fixtures are indistinguishable with the current inputs. The candidate retains the legacy behavior for that isolated case to preserve the existing merge tests. It protects the shallow exit once an independent exit from the same entrance is available and protects a turning prefab even when an individual entry bend resembles a merge. Additional lane connectivity or other map evidence is needed to resolve an isolated deflection conclusively.
+
+The offline results measure adherence to the mapped path. Physical clearance from sidewalks and green belts remains unverified. Keep the candidate out of deployment until the isolated case is resolved and representative roundabouts have been checked in game.

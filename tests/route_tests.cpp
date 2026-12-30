@@ -1,5 +1,6 @@
 #include "route/route.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -220,6 +221,40 @@ int main(int argc, char** argv) {
         if (p.z >= 100 && p.z <= 200)
             require(p.x >= (p.z - 100) / 5 - 0.01f && p.x <= (p.z - 100) / 5 + 8.01f,
                     "the diagonal follows the bend between the outer lanes");
+    // The inner and outer lanes have different lengths but share radial cross-sections.
+    MapGraph arc;
+    Lane inner{10, 11, {}}, outer{10, 11, {}};
+    for (int deg = 0; deg <= 90; deg += 5) {
+        const float angle = deg * 3.14159265f / 180.0f;
+        inner.points.push_back({40 * std::cos(angle), 0, 40 * std::sin(angle)});
+        outer.points.push_back({44 * std::cos(angle), 0.5f, 44 * std::sin(angle)});
+    }
+    arc.add({10, 11, {inner.points.begin(), inner.points.begin()+10}});
+    arc.add({11, 12, {inner.points.begin()+9, inner.points.end()}});
+    arc.add({10, 11, {outer.points.begin(), outer.points.begin()+10}});
+    arc.add({11, 12, {outer.points.begin()+9, outer.points.end()}});
+    arc.add({12, 13, {outer.points.back(), {-50, 0.5f, 44}}, false});
+    const NodeId arc_route[] = {10, 11, 12};
+    const Pose arc_pose{inner.points.front(), {0, 0, 1}, 5};
+    const auto keep_arc = build_trace(arc, arc_route, arc_pose, 100, {}, &changes, {50, 30});
+    require(changes.empty() && keep_arc.size() == inner.points.size(), "following a curved road is not a lane change");
+    for (std::size_t k = 0; k < keep_arc.size(); ++k)
+        require(near(keep_arc[k].x, inner.points[k].x) && near(keep_arc[k].z, inner.points[k].z),
+                "an unrestricted curve follows the selected road lane");
+    const auto shift_arc = build_trace(arc, exit_route, arc_pose, 120, {}, &changes, {50, 30});
+    require(changes.size() == 1, "a genuine curved-road lane change has one advance cue");
+    require(std::abs(std::hypot(changes.front().start.x, changes.front().start.z) - 40) < 0.2f &&
+            std::abs(std::hypot(changes.front().end.x, changes.front().end.z) - 44) < 0.2f,
+            "the configured maneuver reaches the adjacent curved lane");
+    for (const auto& p : shift_arc) {
+        if (p.x < 0) break;
+        const float angle = std::atan2(p.z, p.x);
+        const float station = angle * 40;
+        const float blend = std::clamp((station - (62.83f - 50)) / 30, 0.0f, 1.0f);
+        require(std::abs(std::hypot(p.x, p.z) - (40 + 4 * blend)) < 0.1f &&
+                std::abs(p.y - 0.5f * blend) < 0.01f,
+                "the diagonal uses reference-lane stationing and interpolates banking");
+    }
     const auto late = build_trace(exit, exit_route, {{0, 0, 175}, {0, 0, 1}, 25}, 100);
     require(!late.empty() && near(late.front().x, 0),
             "a missed planned shift must still begin in the truck's actual lane");
@@ -238,6 +273,77 @@ int main(int argc, char** argv) {
     const auto early = build_trace(jog, prefab_route, {{0, 0, 0}, {0, 0, 1}, 10}, 150);
     require(std::abs(early.back().x - 2) < 0.01f,
             "an offscreen junction jog should be halfway across after 50 m of diagonal");
+    // A roundabout entry can look exactly like a merge until the circulating
+    // lane begins to turn. Test the same entry with three different exits.
+    MapGraph roundabout;
+    roundabout.add({20, 21, {{0, 0, 0}, {0, 0, 250}}});
+    for (int exit_turn : {90, 180, 270}) {
+        Lane exit_lane{21, static_cast<NodeId>(exit_turn),
+                       {{0, 0, 250}, {2, 0, 253}, {4, 0, 256}, {4, 0, 270}}, false};
+        for (int deg = 5; deg <= exit_turn; deg += 5) {
+            const float angle = deg * 3.14159265f / 180.0f;
+            exit_lane.points.push_back({4 + 20 * (1 - std::cos(angle)), 0, 270 + 20 * std::sin(angle)});
+        }
+        roundabout.add(exit_lane);
+        const NodeId round_route[] = {20, 21, exit_lane.to};
+        const auto approach = build_trace(roundabout, round_route, {{0, 0, 0}, {0, 0, 1}, 10}, 200, {}, &changes);
+        require(near(approach.back().x, 0) && changes.empty(),
+                "roundabout entry deflection must never trigger an approach lane change");
+        const auto round_trace = build_trace(roundabout, round_route, {{0, 0, 0}, {0, 0, 1}, 10}, 450, {}, &changes);
+        require(round_trace.size() == exit_lane.points.size() + 1 && changes.empty(),
+                "retain the selected roundabout lane through the entire exit");
+        for (std::size_t k = 0; k < exit_lane.points.size(); ++k)
+            require(near(round_trace[k+1].x, exit_lane.points[k].x) && near(round_trace[k+1].z, exit_lane.points[k].z),
+                    "roundabout trace must follow every mapped lane sample");
+        const auto& circulating = exit_lane.points[8];
+        const float angle = 25 * 3.14159265f / 180.0f;
+        const auto remaining_round = build_trace(roundabout, round_route,
+            {circulating, {std::sin(angle), 0, std::cos(angle)}, 8}, 300, round_trace, &changes);
+        require(remaining_round.size() == exit_lane.points.size() - 8 &&
+                near(remaining_round.front().x, circulating.x) && changes.empty(),
+                "the same mapped lane is retained while circulating");
+        for (std::size_t k = 1; k < remaining_round.size(); ++k)
+            require(near(remaining_round[k].x, exit_lane.points[k+8].x) && near(remaining_round[k].z, exit_lane.points[k+8].z),
+                    "the remaining circulating lane must be protected after matching mid-curve");
+    }
+    // The first exit can resume the incoming heading without much circulation.
+    // Its geometry alone resembles the single-path jog above, but the other
+    // routes from the same entrance establish that this is a branching junction.
+    roundabout.add({21, 22, {{0, 0, 250}, {2, 0, 253}, {4, 0, 256}, {4, 0, 270}, {4, 0, 340}}, false});
+    const auto short_exit = build_trace(roundabout, prefab_route, {{0, 0, 0}, {0, 0, 1}, 10}, 200, {}, &changes);
+    require(near(short_exit.back().x, 0) && changes.empty(),
+            "a shallow exit in a branching junction must keep its mapped entry bend");
+    roundabout.add({90, 91, {{24, 0, 290}, {40, 0, 290}, {43, 0, 292}, {46, 0, 294}, {80, 0, 294}}});
+    const NodeId round_departure_route[] = {20, 21, 90, 91};
+    const auto after_round = build_trace(roundabout, round_departure_route, {{0, 0, 0}, {0, 0, 1}, 10}, 450);
+    const auto& round_exit = roundabout.outgoing(21).front().points;
+    require(after_round.size() > round_exit.size() + 1, "retain the roundabout and its connected departure");
+    for (std::size_t k = 0; k < round_exit.size(); ++k)
+        require(near(after_round[k+1].x, round_exit[k].x) && near(after_round[k+1].z, round_exit[k].z),
+                "a maneuver on the departure must not rewrite the protected roundabout span");
+    bool departure_shift = false;
+    for (const auto& p : after_round)
+        if (near(p.x, 40) && near(p.z, 294)) departure_shift = true;
+    require(departure_shift, "the connected departure jog is still anticipated");
+    MapGraph two_lane_roundabout;
+    for (float radius : {20.0f, 24.0f}) {
+        const float x = 20 - radius;
+        two_lane_roundabout.add({20, 21, {{x, 0, 0}, {x, 0, 250}}});
+        Lane lane{21, 22, {{x, 0, 250}, {x+2, 0, 253}, {x+4, 0, 256}, {x+4, 0, 270}}, false};
+        for (int deg = 5; deg <= 180; deg += 5) {
+            const float angle = deg * 3.14159265f / 180.0f;
+            lane.points.push_back({24 - radius * std::cos(angle), 0, 270 + radius * std::sin(angle)});
+        }
+        two_lane_roundabout.add(lane);
+    }
+    for (float radius : {20.0f, 24.0f}) {
+        const auto multi = build_trace(two_lane_roundabout, prefab_route, {{20-radius, 0, 0}, {0, 0, 1}, 10}, 450, {}, &changes);
+        require(!multi.empty() && changes.empty() && near(multi.front().x, 20-radius) && near(multi.back().x, 24+radius),
+                "the roundabout matches and retains either connected circulating lane");
+        for (std::size_t k = 5; k < multi.size(); ++k)
+            require(near(std::hypot(multi[k].x - 24, multi[k].z - 270), radius),
+                    "neither circulating lane is straightened or moved across the other");
+    }
     const auto corrected = build_trace(jog, prefab_route, {{0, 0, 0}, {0, 0, 1}, 10}, 400);
     for (std::size_t i = 1; i < corrected.size(); ++i) {
         const auto a = corrected[i-1], b = corrected[i];

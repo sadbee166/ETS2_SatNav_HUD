@@ -494,8 +494,41 @@ std::size_t jog_end(std::span<const Point> path, std::size_t start, Point forwar
     return start;
 }
 
-void advance_jogs(std::vector<Point>& path, std::size_t first, Point truck, float lead, float shift) {
-    for (std::size_t i = first + 1; i + 2 < path.size(); ++i) {
+// The legacy single-path estimate is only applicable to an otherwise straight
+// corridor. Classify the full selected lane, including portions behind the
+// truck and beyond the visible trace. A short entry jog in a turning prefab
+// must not qualify just because the entry itself returns to its heading.
+bool straight_jog_corridor(const MapGraph& map, const Lane& lane, Point approach) {
+    for (const auto& alternative : map.outgoing(lane.from)) {
+        if (&alternative == &lane) continue;
+        if (alternative.to == lane.to && (!lane.road || parallel_lanes(lane, alternative))) return false;
+        // Another prefab exit reached from this entrance means a short,
+        // straightening bend may be a junction exit rather than a merge.
+        if (!lane.road && !alternative.road && distance(lane.points.front(), alternative.points.front()) <= 1.5f)
+            return false;
+    }
+    const auto& points = lane.points;
+    Point forward = approach;
+    if (length(forward) < 0.001f) forward = road_direction(points[1] - points[0]);
+    for (std::size_t i = 0; i + 1 < points.size();) {
+        const Point heading = road_direction(points[i+1] - points[i]);
+        if (length(heading) < 0.001f || dot(heading, forward) >= 0.996f) {
+            ++i;
+            continue;
+        }
+        const auto end = jog_end(points, i, forward);
+        if (end == i) return false;
+        const Point right{forward.z, 0, -forward.x};
+        const float offset = std::abs(dot(points[end] - points[i], right));
+        if (offset < 1.5f || offset > 14.0f) return false;
+        i = end;
+    }
+    return true;
+}
+
+std::size_t advance_jogs(std::vector<Point>& path, std::size_t first, std::size_t lane_start,
+                         Point truck, float lead, float shift) {
+    for (std::size_t i = std::max(first + 1, lane_start); i + 2 < path.size(); ++i) {
         const Point forward = road_direction(path[i] - path[i-1]);
         const Point right{forward.z, 0, -forward.x};
         const auto j = jog_end(path, i, forward);
@@ -545,6 +578,7 @@ void advance_jogs(std::vector<Point>& path, std::size_t first, Point truck, floa
         path.insert(path.begin() + begin, approach.begin(), approach.end());
         first = i = begin + approach.size();
     }
+    return first;
 }
 
 } // namespace
@@ -632,11 +666,24 @@ std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> rout
         if (i && distance(path.back(), step.lane->points.front()) > 6.0f && !step.target) break;
         if (!step.target) {
             if (changing) { if (changes) changes->back().end = path.back(); changing = false; }
+            // An artificial gap between node pairs is not a mapped lane change.
+            const bool connected = i == 0 || distance(path.back(), step.lane->points.front()) < 0.001f;
+            const std::size_t lane_start = connected ? path.size() - 1 : path.size() + 1;
+            Point approach{};
+            if (i > 0 && connected) {
+                const auto& points = steps[i-1].lane->points;
+                approach = road_direction(points.back() - points[points.size()-2]);
+            }
             for (std::size_t k = i == 0 ? best.segment : 0; k < step.lane->points.size(); ++k)
                 if (!append_point(path, step.lane->points[k], budget)) break;
+            if (straight_jog_corridor(map, *step.lane, approach)) {
+                if (!connected) unplanned = lane_start - 1;
+                unplanned = advance_jogs(path, unplanned, lane_start, truck.position, lead, shift);
+            } else {
+                unplanned = path.size() - 1;
+            }
             continue;
         }
-        advance_jogs(path, unplanned, truck.position, lead, shift);
         for (float station = start;; station = std::min(station + 1.0f, step.length)) {
             const float before_exit = step.length - station + step.distance_to_exit;
             const bool corrected = i < corrected_steps;
@@ -661,7 +708,6 @@ std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> rout
         }
         unplanned = path.size() - 1;
     }
-    advance_jogs(path, unplanned, truck.position, lead, shift);
     std::vector<Point> visible{path.front()};
     for (std::size_t i = 1; i < path.size(); ++i)
         if (!append_point(visible, path[i], lookahead)) break;
