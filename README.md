@@ -59,7 +59,7 @@ From the repository root, run:
 .\build\package\Install.ps1
 ```
 
-The build also writes `build/ETS2-SatNav-0.1.zip`, which contains the game plugin, SDK, assets, MapPrep and its installer. The generated map cache is specific to the local game files and is prepared on installation.
+The build also writes `build/ETS2-SatNav-0.3.zip`, which contains the game plugin, SDK, assets, MapPrep and its installer. The generated map cache is specific to the local game files and is prepared on installation.
 
 Enter your ETS2 installation folder when prompted. The installer prepares a geometry cache using the locally installed map. It then installs `ets2_satnav.dll` and its asset mod. Activate **ETS2 SatNav Driving Trace** in the in-game Mod Manager and select a SatNav destination. During gameplay, the plugin reads the cache and the live route directly from the game process; the map preparation tool has already exited.
 

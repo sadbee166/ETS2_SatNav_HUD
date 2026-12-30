@@ -1,0 +1,3 @@
+运行 Install.ps1，然后输入游戏安装目录并回车
+将ets2_satnav.ini复制进%userprofile%\Documents\Euro Truck Simulator 2
+进入游戏后，在Mod管理器激活ETS2 SatNav Driving Trace，然后重启游戏

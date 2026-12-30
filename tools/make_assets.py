@@ -272,7 +272,7 @@ def build_package(output_path=None, preview_path=None):
             files[variant + ".pmg"] = pmg
 
     files["/manifest.sii"] = (
-        b'SiiNunit\n{\nmod_package : .satnav {\n package_version: "0.2"\n'
+        b'SiiNunit\n{\nmod_package : .satnav {\n package_version: "0.3"\n'
         b' display_name: "ETS2 SatNav Driving Trace"\n author: "ETS2 SatNav HUD"\n'
         b' category[]: "interior"\n description_file: "description.txt"\n}\n}\n'
     )

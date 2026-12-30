@@ -49,7 +49,7 @@ Successful builds produce:
 | `build/native/Release/ets2_satnav.dll` | Native game plugin |
 | `build/ets2_satnav.scs` | Driving ribbon asset mod |
 | `build/package/` | Ready-to-install release |
-| `build/ETS2-SatNav-0.1.zip` | Portable release bundle |
+| `build/ETS2-SatNav-0.3.zip` | Portable release bundle |
 
 Stop if the build reports a failure. If deploying an already built release, proceed directly to installation.
 

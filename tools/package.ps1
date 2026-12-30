@@ -1,4 +1,4 @@
-param([switch] $SkipZip)
+﻿param([switch] $SkipZip)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -30,7 +30,7 @@ foreach ($dependency in Get-ChildItem -LiteralPath (Join-Path $root '.nuget/pack
 }
 
 @'
-ETS2 SatNav Driving Trace 0.1 — Windows x64, ETS2 1.62.4.2
+ETS2 SatNav Driving Trace 0.3 — Windows x64, ETS2 1.62.4.2
 
 1. Exit ETS2 and extract this ZIP into a folder.
 2. Run Install.ps1 from PowerShell and enter the game installation folder when prompted. The one-time map
@@ -56,7 +56,11 @@ https://github.com/ETS2LA/TruckLib
 https://gitlab.com/ETS2LA/ets2la_plugin
 '@ | Set-Content -LiteralPath (Join-Path $package 'README.txt') -Encoding utf8
 
+Copy-Item -LiteralPath (Join-Path $root '安装.txt'), (Join-Path $root 'CHANGELOG.md'), (Join-Path $root 'ets2_satnav.ini') -Destination $package -Force
+
 if ($SkipZip) { return }
-$zip = Join-Path $root 'build/ETS2-SatNav-0.1.zip'
-Compress-Archive -Path (Join-Path $package '*') -DestinationPath $zip -Force
+$zip = Join-Path $root 'build/ETS2-SatNav-0.3.zip'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+[IO.Compression.ZipFile]::CreateFromDirectory($package, $zip, [IO.Compression.CompressionLevel]::Optimal, $false, [Text.Encoding]::UTF8)
 Get-Item -LiteralPath $zip | Select-Object FullName,Length

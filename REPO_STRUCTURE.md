@@ -6,6 +6,9 @@ Quick navigation reference for `ETS2_GPS_HUD`.
 ETS2_GPS_HUD/
 ├── Deploy.cmd                  # Routine deployment with navigation cache reuse
 ├── Deploy-Full.cmd             # Deployment with a fresh map export
+├── CHANGELOG.md               # Release history
+├── 安装.txt                     # Chinese installation instructions bundled with releases
+├── ets2_satnav.ini             # User-editable configuration bundled with releases
 ├── CMakeLists.txt              # Root build: satnav_core, ets2_satnav, hud_core/hud_dx11/hud_preview (SATNAV_BUILD_HUD=ON)
 ├── PLAN.md                     # Main Objective 1 plan (in-world SatNav driving trace)
 ├── ROUTE_GEOMETRY_PLAN.md      # Roundabout trace correction and lane-change regression plan
@@ -35,6 +38,7 @@ ETS2_GPS_HUD/
 │   ├── deploy.ps1              # Launcher defaults and build/install sequence
 │   ├── build.ps1               # Active SatNav build & test pipeline (untouched by HUD module)
 │   ├── build_hud.ps1           # Dedicated build & test script for standby HUD module
+│   ├── package.ps1             # Assemble portable release ZIP and documentation
 │   ├── install.ps1             # ETS2 plugin + map cache + .scs installer
 │   ├── make_assets.py          # SatNav ribbon .scs generator
 │   ├── MapPrep/                # C# (.NET 10) TruckLib map geometry exporter (road/prefab lane metadata)
