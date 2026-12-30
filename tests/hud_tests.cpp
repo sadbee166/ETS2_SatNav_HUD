@@ -482,7 +482,19 @@ void test_hud_config_parse_and_roundtrip() {
         "cruise_speed_mps=20\nmonotony_trigger_s=60\npulse_speed_mps=90\npulse_period_s=3\n"
         "lane_drift_alert=0\ndrift_threshold_m=0.9\ndrift_clear_m=0.5\n"
         "drift_debounce_s=0.6\ndrift_flash_distance_m=40\ndrift_flash_hz=4\n");
-    const auto fatigue_saved = hud::parse_hud_config(hud::format_hud_config(fatigue));
+    const auto fatigue_formatted = hud::format_hud_config(fatigue);
+    const auto fatigue_saved = hud::parse_hud_config(fatigue_formatted);
+    const auto shared = fatigue_formatted.find("master and shared speed settings");
+    const auto cutout = fatigue_formatted.find("near-hood cutout\n");
+    const auto cadence = fatigue_formatted.find("rhythmic cruise cadence\n");
+    const auto pulse = fatigue_formatted.find("monotony runway pulse\n");
+    const auto drift = fatigue_formatted.find("lane-drift alert\n");
+    CHECK(shared < cutout && cutout < cadence && cadence < pulse && pulse < drift);
+    CHECK(fatigue_formatted.find("spacing_speed_mps =") < cutout);
+    CHECK(fatigue_formatted.find("near_cutout_m =") > cutout && fatigue_formatted.find("near_cutout_m =") < cadence);
+    CHECK(fatigue_formatted.find("cadence_skip =") > cadence && fatigue_formatted.find("cadence_skip =") < pulse);
+    CHECK(fatigue_formatted.find("monotony_trigger_s =") > pulse && fatigue_formatted.find("pulse_period_s =") < drift);
+    CHECK(fatigue_formatted.find("drift_flash_hz =") > drift);
     const auto& anti = fatigue_saved.driving_line.anti_fatigue;
     CHECK(!anti.enabled && !anti.near_cutout && !anti.cruise_cadence && !anti.monotony_pulse && !anti.lane_drift_alert);
     CHECK(near(anti.near_cutout_m, 18.0f) && near(anti.spacing_speed_mps, 15.0f));

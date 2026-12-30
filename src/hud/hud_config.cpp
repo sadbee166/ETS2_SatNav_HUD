@@ -20,17 +20,27 @@ namespace {
 constexpr float kDegToRad = std::numbers::pi_v<float> / 180.0f;
 
 using satnav::AntiFatigueConfig;
+enum class AntiFatigueGroup { shared, cutout, cadence, monotony, drift };
+constexpr const char* fatigue_group_headings[] = {
+    "Anti-fatigue — master and shared speed settings",
+    "Anti-fatigue — near-hood cutout",
+    "Anti-fatigue — rhythmic cruise cadence",
+    "Anti-fatigue — monotony runway pulse",
+    "Anti-fatigue — lane-drift alert",
+};
+
 struct AntiFatigueToggle {
     const char* key;
     bool AntiFatigueConfig::*value;
     const char* comment;
+    AntiFatigueGroup group;
 };
 constexpr AntiFatigueToggle fatigue_toggles[] = {
-    {"anti_fatigue", &AntiFatigueConfig::enabled, "Anti-fatigue master switch (1 = on, 0 = off)."},
-    {"near_cutout", &AntiFatigueConfig::near_cutout, "Hide near-hood cruise arrows at highway speed."},
-    {"cruise_cadence", &AntiFatigueConfig::cruise_cadence, "Group straight cruise arrows into a repeating pattern."},
-    {"monotony_pulse", &AntiFatigueConfig::monotony_pulse, "Runway pulse after sustained straight cruise."},
-    {"lane_drift_alert", &AntiFatigueConfig::lane_drift_alert, "Flash nearby arrows during unsignaled lane drift."},
+    {"anti_fatigue", &AntiFatigueConfig::enabled, "Anti-fatigue master switch (1 = on, 0 = off).", AntiFatigueGroup::shared},
+    {"near_cutout", &AntiFatigueConfig::near_cutout, "Hide near-hood cruise arrows at highway speed.", AntiFatigueGroup::cutout},
+    {"cruise_cadence", &AntiFatigueConfig::cruise_cadence, "Group straight cruise arrows into a repeating pattern.", AntiFatigueGroup::cadence},
+    {"monotony_pulse", &AntiFatigueConfig::monotony_pulse, "Runway pulse after sustained straight cruise.", AntiFatigueGroup::monotony},
+    {"lane_drift_alert", &AntiFatigueConfig::lane_drift_alert, "Flash nearby arrows during unsignaled lane drift.", AntiFatigueGroup::drift},
 };
 
 struct AntiFatigueNumber {
@@ -38,29 +48,31 @@ struct AntiFatigueNumber {
     float AntiFatigueConfig::*value;
     float minimum;
     const char* comment;
+    AntiFatigueGroup group;
 };
 constexpr AntiFatigueNumber fatigue_numbers[] = {
-    {"near_cutout_m", &AntiFatigueConfig::near_cutout_m, 0.0f, "Near-hood cutout distance in meters."},
-    {"spacing_speed_mps", &AntiFatigueConfig::spacing_speed_mps, 0.001f, "Speed above which cutout and cadence apply (m/s)."},
-    {"cruise_speed_mps", &AntiFatigueConfig::cruise_speed_mps, 0.001f, "Minimum pulse and drift alert speed (m/s)."},
-    {"monotony_trigger_s", &AntiFatigueConfig::monotony_trigger_s, 0.001f, "Continuous straight cruise required, in seconds."},
-    {"pulse_speed_mps", &AntiFatigueConfig::pulse_speed_mps, 0.001f, "Forward runway pulse speed (m/s)."},
-    {"pulse_period_s", &AntiFatigueConfig::pulse_period_s, 0.001f, "Seconds between runway pulse launches."},
-    {"drift_threshold_m", &AntiFatigueConfig::drift_threshold_m, 0.001f, "Lateral displacement that triggers a drift alert (m)."},
-    {"drift_clear_m", &AntiFatigueConfig::drift_clear_m, 0.001f, "Lateral displacement below which an alert clears (m)."},
-    {"drift_debounce_s", &AntiFatigueConfig::drift_debounce_s, 0.0f, "Seconds of continuous drift before alerting."},
-    {"drift_flash_distance_m", &AntiFatigueConfig::drift_flash_distance_m, 0.001f, "Distance ahead covered by the drift flash (m)."},
-    {"drift_flash_hz", &AntiFatigueConfig::drift_flash_hz, 0.001f, "Yellow/red cycles per second during a drift alert."},
+    {"near_cutout_m", &AntiFatigueConfig::near_cutout_m, 0.0f, "Near-hood cutout distance in meters.", AntiFatigueGroup::cutout},
+    {"spacing_speed_mps", &AntiFatigueConfig::spacing_speed_mps, 0.001f, "Speed above which cutout and cadence apply (m/s).", AntiFatigueGroup::shared},
+    {"cruise_speed_mps", &AntiFatigueConfig::cruise_speed_mps, 0.001f, "Minimum pulse and drift alert speed (m/s).", AntiFatigueGroup::shared},
+    {"monotony_trigger_s", &AntiFatigueConfig::monotony_trigger_s, 0.001f, "Continuous straight cruise required, in seconds.", AntiFatigueGroup::monotony},
+    {"pulse_speed_mps", &AntiFatigueConfig::pulse_speed_mps, 0.001f, "Forward runway pulse speed (m/s).", AntiFatigueGroup::monotony},
+    {"pulse_period_s", &AntiFatigueConfig::pulse_period_s, 0.001f, "Seconds between runway pulse launches.", AntiFatigueGroup::monotony},
+    {"drift_threshold_m", &AntiFatigueConfig::drift_threshold_m, 0.001f, "Lateral displacement that triggers a drift alert (m).", AntiFatigueGroup::drift},
+    {"drift_clear_m", &AntiFatigueConfig::drift_clear_m, 0.001f, "Lateral displacement below which an alert clears (m).", AntiFatigueGroup::drift},
+    {"drift_debounce_s", &AntiFatigueConfig::drift_debounce_s, 0.0f, "Seconds of continuous drift before alerting.", AntiFatigueGroup::drift},
+    {"drift_flash_distance_m", &AntiFatigueConfig::drift_flash_distance_m, 0.001f, "Distance ahead covered by the drift flash (m).", AntiFatigueGroup::drift},
+    {"drift_flash_hz", &AntiFatigueConfig::drift_flash_hz, 0.001f, "Yellow/red cycles per second during a drift alert.", AntiFatigueGroup::drift},
 };
 
 struct AntiFatigueCount {
     const char* key;
     int AntiFatigueConfig::*value;
     const char* comment;
+    AntiFatigueGroup group;
 };
 constexpr AntiFatigueCount fatigue_counts[] = {
-    {"cadence_draw", &AntiFatigueConfig::cadence_draw, "Number of consecutive arrows drawn per group [1 .. 100]."},
-    {"cadence_skip", &AntiFatigueConfig::cadence_skip, "Number of consecutive arrows skipped per group [1 .. 100]."},
+    {"cadence_draw", &AntiFatigueConfig::cadence_draw, "Number of consecutive arrows drawn per group [1 .. 100].", AntiFatigueGroup::cadence},
+    {"cadence_skip", &AntiFatigueConfig::cadence_skip, "Number of consecutive arrows skipped per group [1 .. 100].", AntiFatigueGroup::cadence},
 };
 constexpr std::size_t fatigue_key_count = std::size(fatigue_toggles) + std::size(fatigue_numbers) + std::size(fatigue_counts);
 
@@ -260,13 +272,19 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "; 相对于行驶中卡车的光波前进速度，单位为米/秒。\n"
         << "audio_wave_speed_mps = " << clamped.driving_line.audio_wave_speed_mps << "\n";
     const auto& fatigue = clamped.driving_line.anti_fatigue;
-    oss << "\n; Anti-fatigue driving trace\n";
-    for (const auto& setting : fatigue_toggles)
-        oss << "; " << setting.comment << "\n" << setting.key << " = " << (fatigue.*setting.value ? 1 : 0) << "\n";
-    for (const auto& setting : fatigue_numbers)
-        oss << "; " << setting.comment << "\n" << setting.key << " = " << fatigue.*setting.value << "\n";
-    for (const auto& setting : fatigue_counts)
-        oss << "; " << setting.comment << "\n" << setting.key << " = " << fatigue.*setting.value << "\n";
+    for (std::size_t i = 0; i < std::size(fatigue_group_headings); ++i) {
+        const auto group = static_cast<AntiFatigueGroup>(i);
+        oss << "\n; " << fatigue_group_headings[i] << "\n";
+        for (const auto& setting : fatigue_toggles)
+            if (setting.group == group)
+                oss << "; " << setting.comment << "\n" << setting.key << " = " << (fatigue.*setting.value ? 1 : 0) << "\n";
+        for (const auto& setting : fatigue_numbers)
+            if (setting.group == group)
+                oss << "; " << setting.comment << "\n" << setting.key << " = " << fatigue.*setting.value << "\n";
+        for (const auto& setting : fatigue_counts)
+            if (setting.group == group)
+                oss << "; " << setting.comment << "\n" << setting.key << " = " << fatigue.*setting.value << "\n";
+    }
     return oss.str();
 }
 
