@@ -200,7 +200,13 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "; 箭头长度预设，单位为米（0.45、0.90、1.35、1.80）。\n"
         << "arrow_length_m = " << clamped.driving_line.arrow_length_m << "\n"
         << "; 箭头间距，单位为米（最小值 0.50）。\n"
-        << "arrow_interval_m = " << std::setprecision(3) << clamped.driving_line.arrow_interval_m << "\n";
+        << "arrow_interval_m = " << std::setprecision(3) << clamped.driving_line.arrow_interval_m << "\n"
+        << "; 外部音频低音驱动箭头发光（1 = 开，0 = 关），不包含游戏自身音频。\n"
+        << "audio_reactive = " << (clamped.driving_line.audio_reactive ? 1 : 0) << "\n"
+        << "; 低音灵敏度倍率（1.0 为默认值）。\n"
+        << "audio_sensitivity = " << clamped.driving_line.audio_sensitivity << "\n"
+        << "; 光波沿驾驶路线传播的速度，单位为米/秒。\n"
+        << "audio_wave_speed_mps = " << clamped.driving_line.audio_wave_speed_mps << "\n";
     return oss.str();
 }
 
@@ -209,7 +215,7 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     std::ostringstream problems;
     std::string section;
 
-    constexpr std::uint32_t kAllKnownKeysMask = (1u << 27) - 1u;
+    constexpr std::uint32_t kAllKnownKeysMask = (1u << 30) - 1u;
     std::uint32_t seen_keys = 0;
 
     bool has_primary = false;
@@ -265,6 +271,22 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
             if (parse_float_strict(val, meters) && std::isfinite(meters) && meters >= 0.5f)
                 cfg.driving_line.arrow_interval_m = meters;
             else problems << " invalid arrow interval for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.audio_reactive") {
+            seen_keys |= 1u << 27;
+            if (!parse_bool_strict(val, cfg.driving_line.audio_reactive))
+                problems << " invalid bool for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.audio_sensitivity") {
+            seen_keys |= 1u << 28;
+            float sensitivity;
+            if (parse_float_strict(val, sensitivity) && std::isfinite(sensitivity) && sensitivity >= 0.0f)
+                cfg.driving_line.audio_sensitivity = sensitivity;
+            else problems << " invalid sensitivity for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.audio_wave_speed_mps") {
+            seen_keys |= 1u << 29;
+            float speed;
+            if (parse_float_strict(val, speed) && std::isfinite(speed) && speed > 0.0f)
+                cfg.driving_line.audio_wave_speed_mps = speed;
+            else problems << " invalid wave speed for '" << id << "': '" << val << "';";
         } else if (id == "hud.enabled") {
             seen_keys |= (1u << 0);
             bool b = cfg.enabled;

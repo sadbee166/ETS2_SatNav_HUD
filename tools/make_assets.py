@@ -1,6 +1,6 @@
 """Build the SatNav Forza-styled arrow model package (build/ets2_satnav.scs).
 
-Generates flat top-quad Prism3D arrow pieces (1.1 m wide, four lengths) for all
+Generates flat top-quad Prism3D arrow pieces (three widths, four lengths) for all
 four renderer bands (blue/cruise, green/gentle, yellow/caution, red/braking)
 with 256x256 mipmapped A8R8G8B8 Forza chevron textures.
 """
@@ -10,7 +10,7 @@ import sys
 from zipfile import ZipFile, ZIP_DEFLATED
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / "third_party/BackingLanePrediction/assets/base"
@@ -22,6 +22,8 @@ HALF_WIDTH = 0.55   # 1.10 m total width
 HALF_LENGTH = 0.50  # default 1.00 m model for a 0.90 m arrow
 BOUND_RADIUS = 0.80
 MODEL_LENGTHS = (0.5, 1.0, 1.5, 2.0)
+GLOW_HALF_WIDTHS = (HALF_WIDTH, 0.61, 0.67)
+GLOW_LUMINANCE = (1.8, 3.2, 5.0)
 
 # (body_rgb, core_rgb, rim_rgb) in sRGB 0..255
 BAND_PALETTES = {
@@ -225,12 +227,12 @@ def make_flat_arrow_pmg(half_width=HALF_WIDTH, half_length=HALF_LENGTH, radius=B
 
 
 def write_preview_sheet(band_rgba, out_path):
-    """Save a visual preview comparing all 4 bands tiled 2x vertically on asphalt."""
+    """Compare geometry and the shared texture. Actual HDR bloom requires the game."""
     tile = TEX_SIZE
     pad = 24
-    cols = len(band_rgba)
-    width = pad + cols * (tile + pad)
-    height = pad * 2 + tile * 2
+    label_width = 104
+    width = label_width + pad + 4 * (tile + pad)
+    height = pad * 2 + 3 * (tile + pad)
     canvas = Image.new("RGBA", (width, height), (36, 40, 46, 255))
     # Subtle lane-surface asphalt variation
     arr = np.array(canvas)
@@ -239,11 +241,17 @@ def write_preview_sheet(band_rgba, out_path):
     arr[..., :3] = np.clip(arr[..., :3].astype(np.int16) + noise, 0, 255).astype(np.uint8)
     canvas = Image.fromarray(arr, "RGBA")
 
-    for i, name in enumerate(("blue", "green", "yellow", "red")):
-        img = Image.fromarray(band_rgba[name], "RGBA")
-        x = pad + i * (tile + pad)
-        canvas.alpha_composite(img, (x, pad))
-        canvas.alpha_composite(img, (x, pad + tile))
+    draw = ImageDraw.Draw(canvas)
+    draw.text((pad, 8), "Shared chevron textures and physical width; HDR bloom rendered in-game.", fill=(230, 234, 240, 255))
+    for tier, label in enumerate(("Base", "Glow 1", "Glow 2")):
+        y = pad * 2 + tier * (tile + pad)
+        draw.text((pad, y + tile // 2 - 10), f"{label}\nLum {GLOW_LUMINANCE[tier]}", fill=(230, 234, 240, 255))
+        for i, name in enumerate(BAND_PALETTES):
+            img = Image.fromarray(band_rgba[name], "RGBA")
+            scaled_width = round(tile * GLOW_HALF_WIDTHS[tier] / max(GLOW_HALF_WIDTHS))
+            img = img.resize((scaled_width, tile), Image.Resampling.LANCZOS)
+            x = label_width + pad + i * (tile + pad) + (tile - scaled_width) // 2
+            canvas.alpha_composite(img, (x, y))
     canvas.save(out_path)
 
 
@@ -251,9 +259,6 @@ def build_package(output_path=None, preview_path=None):
     output = Path(output_path) if output_path else ROOT / "build/ets2_satnav.scs"
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    pmgs = [make_flat_arrow_pmg(half_length=length / 2,
-                                radius=(HALF_WIDTH**2 + (length / 2)**2)**0.5 + 0.06)
-            for length in MODEL_LENGTHS]
     files = {}
     band_rgba = {}
     for band, (body, core, rim) in BAND_PALETTES.items():
@@ -262,14 +267,23 @@ def build_package(output_path=None, preview_path=None):
         band_rgba[band] = rgba
         files[model + ".dds"] = encode_dds_a8r8g8b8(rgba)
         files[model + ".tobj"] = make_mipmapped_tobj(model + ".dds")
-        # Pure white diffuse so texture colors + bright core + dark rim are not double-multiplied.
-        files[model + ".mat"] = make_material(
-            (255, 255, 255), model + ".tobj", (1.8, 200.0), "eut2.dif.lum.over"
-        )
-        for i, pmg in enumerate(pmgs):
-            variant = f"{model}_{i + 1}"
-            files[variant + ".pmd"] = make_pmd(model + ".mat")
-            files[variant + ".pmg"] = pmg
+
+    for tier, half_width in enumerate(GLOW_HALF_WIDTHS):
+        pmgs = [make_flat_arrow_pmg(half_width=half_width, half_length=length / 2,
+                                    radius=(half_width**2 + (length / 2)**2)**0.5 + 0.06)
+                for length in MODEL_LENGTHS]
+        for band in BAND_PALETTES:
+            base_model = f"/model/rto_guides/line_{band}"
+            model = base_model + (f"_g{tier}" if tier else "")
+            # The glow comes from Prism3D's HDR bloom using material luminance.
+            # All tiers share the original chevron texture and its band hue.
+            files[model + ".mat"] = make_material(
+                (255, 255, 255), base_model + ".tobj", (GLOW_LUMINANCE[tier], 200.0), "eut2.dif.lum.over"
+            )
+            for i, pmg in enumerate(pmgs):
+                variant = f"{model}_{i + 1}"
+                files[variant + ".pmd"] = make_pmd(model + ".mat")
+                files[variant + ".pmg"] = pmg
 
     files["/manifest.sii"] = (
         b'SiiNunit\n{\nmod_package : .satnav {\n package_version: "0.3"\n'

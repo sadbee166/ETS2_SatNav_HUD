@@ -800,10 +800,10 @@ std::vector<Segment> ribbon_segments(std::span<const Point> path, float phase, s
     std::vector<Segment> segments;
     for (float offset = start_offset; offset + model_length - 0.01f <= total; offset += interval) {
         const float end = std::min(offset + model_length, total);
-        segments.push_back({sample(path, offset), sample(path, end), SegmentBand::blue});
+        segments.push_back({sample(path, offset), sample(path, end), SegmentBand::blue, (offset + end) * 0.5f});
     }
     if (segments.empty()) {
-        segments.push_back({sample(path, 0.0f), sample(path, total), SegmentBand::blue});
+        segments.push_back({sample(path, 0.0f), sample(path, total), SegmentBand::blue, total * 0.5f});
     }
     assign_curvature_bands(segments, interval);
     // Green chevrons announce an upcoming lateral maneuver while retaining

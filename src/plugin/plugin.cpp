@@ -18,11 +18,13 @@
 
 #include "plugin/engine.hpp"
 #include "plugin/log.hpp"
+#include "audio_capture.hpp"
 #include "satnav_world_lines.hpp"
+#include "route/audio_wave.hpp"
 #include "route/route.hpp"
+#include "hud/hud_config.hpp"
 
 #ifdef SATNAV_ENABLE_HUD
-#include "hud/hud_config.hpp"
 #include "hud/minimap.hpp"
 #include "hud/scs_telemetry_collector.hpp"
 #include "hud/windscreen_hud.hpp"
@@ -92,15 +94,18 @@ bool has_navigation = false;
 bool sdk_connected = false;
 ULONGLONG last_route_update = 0, last_path_update = 0, last_diagnostic = 0;
 
-#ifdef SATNAV_ENABLE_HUD
-hud::ScsTelemetryCollector hud_collector;
-hud::WindscreenHud windscreen_hud;
+satnav::AudioCapture audio_capture;
+satnav::TraceWave trace_wave;
 hud::HudConfig hud_config;
 std::filesystem::path hud_config_path;
 std::filesystem::file_time_type hud_config_mtime{};
 bool hud_config_has_mtime = false;
 bool hud_config_dirty = false;
 ULONGLONG last_hud_config_check = 0;
+
+#ifdef SATNAV_ENABLE_HUD
+hud::ScsTelemetryCollector hud_collector;
+hud::WindscreenHud windscreen_hud;
 ULONGLONG last_hud_hotkey_repeat = 0;
 ULONGLONG last_hud_nudge_ms = 0;
 bool hud_ready = false;
@@ -111,6 +116,16 @@ void apply_hud_config() {
     windscreen_hud.set_palette(hud_config.palette);
     windscreen_hud.set_visibility(hud_config.visibility);
     windscreen_hud.set_enabled(hud_ready && driving && hud_config.enabled);
+}
+#endif
+
+void apply_audio_config() {
+    if (render_ready && hud_config.driving_line.audio_reactive) {
+        audio_capture.start();
+    } else {
+        audio_capture.stop();
+        trace_wave.reset();
+    }
 }
 
 void refresh_hud_config_mtime() {
@@ -124,6 +139,7 @@ void refresh_hud_config_mtime() {
     }
 }
 
+#ifdef SATNAV_ENABLE_HUD
 void flush_hud_config() {
     if (!hud_config_dirty) return;
     if (hud::save_hud_config(hud_config_path, hud_config)) {
@@ -138,6 +154,7 @@ void flush_hud_config() {
         rto::log::info(buf);
     }
 }
+#endif
 
 void poll_hud_config(ULONGLONG now) {
     if (hud_config_dirty || now - last_hud_config_check < 1000) return;
@@ -148,11 +165,15 @@ void poll_hud_config(ULONGLONG now) {
         std::string report;
         hud_config = hud::load_hud_config(hud_config_path, &report);
         refresh_hud_config_mtime();
+        apply_audio_config();
+#ifdef SATNAV_ENABLE_HUD
         apply_hud_config();
+#endif
         rto::log::info("HUD config reloaded: " + report);
     }
 }
 
+#ifdef SATNAV_ENABLE_HUD
 void poll_hud_hotkeys(ULONGLONG now) {
     if (hud_config_dirty && now - last_hud_nudge_ms >= 500) {
         flush_hud_config();
@@ -269,6 +290,8 @@ void update_trace() {
     if (!driving || !truck || !has_navigation) {
         previous_path.clear();
         ribbon_smoother.reset();
+        trace_wave.reset();
+        audio_capture.consume_peak();
         last_path_update = 0;
         rto::world::publish({});
         return;
@@ -289,10 +312,9 @@ void update_trace() {
     truck->speed_mps = truck_speed;
     const float horizon = std::clamp(truck_speed * 12.0f, 150.0f, 400.0f);
     std::vector<satnav::LaneChange> changes;
-    satnav::DrivingLine line;
-#ifdef SATNAV_ENABLE_HUD
-    line = hud_config.driving_line;
-#endif
+    const auto& line = hud_config.driving_line;
+    const float kick = audio_capture.consume_peak();
+    if (line.audio_reactive) trace_wave.advance(dt, kick * line.audio_sensitivity);
     auto path = satnav::build_trace(map, route, *truck, horizon, previous_path, &changes, line);
     if (now - last_diagnostic >= 2500) {
         last_diagnostic = now;
@@ -310,7 +332,7 @@ void update_trace() {
     if (!render_ready) return;
     const auto smoothed = ribbon_smoother.update(previous_path, dt, line.arrow_interval_m);
     const auto segments = satnav::ribbon_segments(smoothed, ribbon_smoother.phase(), changes, line);
-    std::vector<rto::world::Piece> pieces;
+    std::vector<rto::world::TracePiece> pieces;
     pieces.reserve(segments.size());
     // The cached lane height includes road banking. Leave a small clearance
     // for the physical road model and the strip's flat cross-section.
@@ -318,9 +340,12 @@ void update_trace() {
     for (const auto& segment : segments) {
         const auto& a = segment.start;
         const auto& b = segment.end;
-        pieces.push_back({rto::world::piece_transform(a.x, a.y + road_offset, a.z,
-                                                     b.x, b.y + road_offset, b.z),
-                          to_world_band(segment.band)});
+        const auto wave = line.audio_reactive ? trace_wave.sample(segment.center_distance_m, line.audio_wave_speed_mps)
+                                             : satnav::WaveSample{};
+        const float lift = road_offset + 0.07f * wave.intensity;
+        pieces.push_back({rto::world::piece_transform(a.x, a.y + lift, a.z,
+                                                     b.x, b.y + lift, b.z),
+                          to_world_band(segment.band), wave.glow_tier});
     }
     rto::world::publish(std::move(pieces), static_cast<std::size_t>(std::round(line.arrow_length_m / 0.45f)) - 1);
 }
@@ -330,6 +355,7 @@ SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_conte
     case SCS_TELEMETRY_EVENT_started:
         driving = true;
         last_route_update = 0;
+        audio_capture.consume_peak();
         rto::world::resume();
 #ifdef SATNAV_ENABLE_HUD
         apply_hud_config();
@@ -342,6 +368,8 @@ SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_conte
         route.clear();
         previous_path.clear();
         ribbon_smoother.reset();
+        trace_wave.reset();
+        audio_capture.consume_peak();
         last_path_update = 0;
         rto::world::release_models();
 #ifdef SATNAV_ENABLE_HUD
@@ -351,12 +379,12 @@ SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_conte
 #endif
         break;
     case SCS_TELEMETRY_EVENT_frame_end:
+        if (driving) poll_hud_config(GetTickCount64());
         update_trace();
 #ifdef SATNAV_ENABLE_HUD
         if (driving) {
             const ULONGLONG now = GetTickCount64();
             if (hud_ready) poll_hud_hotkeys(now);
-            poll_hud_config(now);
             if (hud_ready && hud_config.enabled) {
                 auto telemetry = hud_collector.snapshot();
                 if (truck && hud_config.visibility.show_map) {
@@ -420,12 +448,13 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
         else rto::log::error(error, true);
     }
 
-#ifdef SATNAV_ENABLE_HUD
     hud_config_path = documents() / "ets2_satnav.ini";
     std::string hud_cfg_report;
     hud_config = hud::load_hud_config(hud_config_path, &hud_cfg_report);
     rto::log::info(hud_cfg_report, true);
     refresh_hud_config_mtime();
+    apply_audio_config();
+#ifdef SATNAV_ENABLE_HUD
     windscreen_hud.set_mount(hud_config.to_mount());
     windscreen_hud.set_palette(hud_config.palette);
     windscreen_hud.set_visibility(hud_config.visibility);
@@ -445,6 +474,8 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
 
 SCSAPI_VOID scs_telemetry_shutdown() {
     driving = false;
+    audio_capture.stop();
+    trace_wave.reset();
 #ifdef SATNAV_ENABLE_HUD
     flush_hud_config();
     windscreen_hud.shutdown();

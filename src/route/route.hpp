@@ -47,6 +47,9 @@ struct DrivingLine {
     float lane_change_distance_m = 100.0f;
     float arrow_length_m = 0.90f;
     float arrow_interval_m = 1.0f;
+    bool audio_reactive = true;
+    float audio_sensitivity = 1.0f;
+    float audio_wave_speed_mps = 140.0f;
 };
 
 struct LaneChange { Point start, end; };
@@ -65,6 +68,7 @@ enum class SegmentBand {
 struct Segment {
     Point start, end;
     SegmentBand band = SegmentBand::blue;
+    float center_distance_m = 0.0f; // Arc distance from the start of the forward trace.
 };
 
 // Spatially smooths raw map polylines, damps frame-to-frame placement jitter,

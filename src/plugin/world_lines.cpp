@@ -46,24 +46,56 @@ namespace
 // The longest trace is 400 m at a minimum placement interval of 0.50 m.
 // Instances are created on first use, so unused slots cost a pointer.
 constexpr std::size_t pool_size = 800;
-// Indexed by arrow length preset, then Band.
-constexpr std::array<const char *, 16> model_paths{
+// Indexed by arrow length preset, then Band, then glow tier.
+constexpr std::array<const char *, 48> model_paths{
     "/model/rto_guides/line_red_1.pmd",
+    "/model/rto_guides/line_red_g1_1.pmd",
+    "/model/rto_guides/line_red_g2_1.pmd",
     "/model/rto_guides/line_yellow_1.pmd",
+    "/model/rto_guides/line_yellow_g1_1.pmd",
+    "/model/rto_guides/line_yellow_g2_1.pmd",
     "/model/rto_guides/line_green_1.pmd",
+    "/model/rto_guides/line_green_g1_1.pmd",
+    "/model/rto_guides/line_green_g2_1.pmd",
     "/model/rto_guides/line_blue_1.pmd",
+    "/model/rto_guides/line_blue_g1_1.pmd",
+    "/model/rto_guides/line_blue_g2_1.pmd",
     "/model/rto_guides/line_red_2.pmd",
+    "/model/rto_guides/line_red_g1_2.pmd",
+    "/model/rto_guides/line_red_g2_2.pmd",
     "/model/rto_guides/line_yellow_2.pmd",
+    "/model/rto_guides/line_yellow_g1_2.pmd",
+    "/model/rto_guides/line_yellow_g2_2.pmd",
     "/model/rto_guides/line_green_2.pmd",
+    "/model/rto_guides/line_green_g1_2.pmd",
+    "/model/rto_guides/line_green_g2_2.pmd",
     "/model/rto_guides/line_blue_2.pmd",
+    "/model/rto_guides/line_blue_g1_2.pmd",
+    "/model/rto_guides/line_blue_g2_2.pmd",
     "/model/rto_guides/line_red_3.pmd",
+    "/model/rto_guides/line_red_g1_3.pmd",
+    "/model/rto_guides/line_red_g2_3.pmd",
     "/model/rto_guides/line_yellow_3.pmd",
+    "/model/rto_guides/line_yellow_g1_3.pmd",
+    "/model/rto_guides/line_yellow_g2_3.pmd",
     "/model/rto_guides/line_green_3.pmd",
+    "/model/rto_guides/line_green_g1_3.pmd",
+    "/model/rto_guides/line_green_g2_3.pmd",
     "/model/rto_guides/line_blue_3.pmd",
+    "/model/rto_guides/line_blue_g1_3.pmd",
+    "/model/rto_guides/line_blue_g2_3.pmd",
     "/model/rto_guides/line_red_4.pmd",
+    "/model/rto_guides/line_red_g1_4.pmd",
+    "/model/rto_guides/line_red_g2_4.pmd",
     "/model/rto_guides/line_yellow_4.pmd",
+    "/model/rto_guides/line_yellow_g1_4.pmd",
+    "/model/rto_guides/line_yellow_g2_4.pmd",
     "/model/rto_guides/line_green_4.pmd",
+    "/model/rto_guides/line_green_g1_4.pmd",
+    "/model/rto_guides/line_green_g2_4.pmd",
     "/model/rto_guides/line_blue_4.pmd",
+    "/model/rto_guides/line_blue_g1_4.pmd",
+    "/model/rto_guides/line_blue_g2_4.pmd",
 };
 
 engine::Functions fn;
@@ -72,12 +104,13 @@ bool hook_installed = false;
 std::atomic<int> in_flight{0};
 
 std::mutex pieces_mutex;
-std::vector<Piece> latest;
+std::vector<TracePiece> latest;
 std::size_t latest_length_index = 1;
 
 // Guarded by models_mutex (render thread draws, game thread releases).
 std::mutex models_mutex;
 std::array<std::array<std::uint64_t *, pool_size>, model_paths.size()> pools{};
+std::size_t active_length_index = 1;
 std::atomic<bool> suspended{false}; // between release_models() and resume()
 std::atomic<bool> faulted{false};
 // A model that failed to load (e.g. a mod older than the plugin, without the
@@ -204,7 +237,7 @@ void destroy_model(std::uint64_t *model)
 
 void render_pieces(std::uint64_t context)
 {
-    std::vector<Piece> pieces;
+    std::vector<TracePiece> pieces;
     std::size_t length_index;
     {
         std::lock_guard lock(pieces_mutex);
@@ -212,10 +245,22 @@ void render_pieces(std::uint64_t context)
         length_index = latest_length_index;
     }
     std::lock_guard lock(models_mutex);
+    if (length_index != active_length_index)
+    {
+        stage = "release previous arrow length";
+        for (std::size_t slot = active_length_index * 12; slot < (active_length_index + 1) * 12; ++slot)
+            for (auto *&model : pools[slot])
+            {
+                if (!model) break;
+                destroy_model(model);
+                model = nullptr;
+            }
+        active_length_index = length_index;
+    }
     std::array<std::size_t, model_paths.size()> used{};
     for (const auto &piece : pieces)
     {
-        const auto band = length_index * 4 + static_cast<std::size_t>(piece.band);
+        const auto band = length_index * 12 + static_cast<std::size_t>(piece.band) * 3 + piece.glow_tier;
         auto &pool = pools[band];
         std::size_t &index = used[band];
         if (index >= pool.size() || missing[band]) continue;
@@ -237,7 +282,7 @@ void render_pieces(std::uint64_t context)
     }
     // Park instances that are not drawn this pass.
     stage = "set_transform (park unused)";
-    for (std::size_t band = 0; band < pools.size(); ++band)
+    for (std::size_t band = length_index * 12; band < (length_index + 1) * 12; ++band)
         for (std::size_t i = used[band]; i < pools[band].size() && pools[band][i]; ++i)
             fn.set_transform(node_of(pools[band][i]), &hidden_transform);
 
@@ -341,7 +386,7 @@ bool uninstall()
     return in_flight.load(std::memory_order_acquire) == 0;
 }
 
-void publish(std::vector<Piece> pieces, std::size_t length_index)
+void publish(std::vector<TracePiece> pieces, std::size_t length_index)
 {
     std::lock_guard lock(pieces_mutex);
     latest = std::move(pieces);
@@ -350,7 +395,10 @@ void publish(std::vector<Piece> pieces, std::size_t length_index)
 
 void publish(std::vector<Piece> pieces)
 {
-    publish(std::move(pieces), 1);
+    std::vector<TracePiece> trace;
+    trace.reserve(pieces.size());
+    for (const auto &piece : pieces) trace.push_back({piece.transform, piece.band, 0});
+    publish(std::move(trace), 1);
 }
 
 void release_models()

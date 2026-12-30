@@ -5,13 +5,17 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-add_library(satnav_core STATIC src/route/route.cpp)
+add_library(satnav_core STATIC src/route/route.cpp src/route/audio_wave.cpp)
 target_include_directories(satnav_core PUBLIC src)
 
 enable_testing()
 add_executable(satnav_tests tests/route_tests.cpp)
 target_link_libraries(satnav_tests PRIVATE satnav_core)
 add_test(NAME route_trace COMMAND satnav_tests)
+
+add_executable(audio_wave_tests tests/audio_wave_tests.cpp)
+target_link_libraries(audio_wave_tests PRIVATE satnav_core)
+add_test(NAME audio_wave_tests COMMAND audio_wave_tests)
 
 option(SATNAV_BUILD_PLUGIN "Build the Windows game plugin" ON)
 if(WIN32 AND SATNAV_BUILD_PLUGIN)
@@ -24,12 +28,13 @@ if(WIN32 AND SATNAV_BUILD_PLUGIN)
 
     add_library(ets2_satnav SHARED
         src/plugin/plugin.cpp
+        src/plugin/audio_capture.cpp
         ${RENDERER}/src/plugin/engine.cpp
         src/plugin/world_lines.cpp
         ${RENDERER}/src/plugin/log.cpp)
     target_include_directories(ets2_satnav PRIVATE
         ${RENDERER}/src ${RENDERER}/third_party/scs_sdk/include)
-    target_link_libraries(ets2_satnav PRIVATE satnav_core minhook shell32 ole32 bcrypt user32)
+    target_link_libraries(ets2_satnav PRIVATE satnav_core minhook shell32 ole32 bcrypt user32 mmdevapi)
     target_compile_definitions(ets2_satnav PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     if(MSVC)
         target_compile_options(ets2_satnav PRIVATE /EHa /utf-8)
@@ -38,6 +43,12 @@ if(WIN32 AND SATNAV_BUILD_PLUGIN)
 endif()
 
 option(SATNAV_BUILD_HUD "Build aircraft-racing windscreen HUD module" ON)
+if(TARGET ets2_satnav AND NOT SATNAV_BUILD_HUD)
+    target_sources(ets2_satnav PRIVATE src/hud/hud_config.cpp)
+    if(MSVC)
+        target_compile_options(ets2_satnav PRIVATE /utf-8)
+    endif()
+endif()
 if(SATNAV_BUILD_HUD)
     add_library(hud_core STATIC
         src/hud/hud_config.cpp
