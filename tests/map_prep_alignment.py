@@ -32,7 +32,36 @@ def check_alignment(cache, start, end):
     assert max(gaps) < 0.1, f"Road {start} to {end} has junction gaps of {gaps} metres"
 
 
+def check_two_plus_one(cache):
+    # Recorded drive through the 2+1 section. Both directions meet the
+    # same prefab, which provides three independent lane positions.
+    start, end = 5922352695732731904, 5922689524801601536
+    forward, reverse, incoming, outgoing = [], [], [], []
+    with cache.open("rb") as stream:
+        assert stream.read(8) == b"ETS2NAV2"
+        count, = struct.unpack("<I", stream.read(4))
+        for _ in range(count):
+            a, b, road, size = struct.unpack("<QQBI", stream.read(21))
+            if start not in (a, b):
+                stream.seek(size * 12, 1)
+                continue
+            points = list(struct.iter_unpack("<f4xf", stream.read(size * 12)))
+            if road and end in (a, b):
+                (forward if a == start else reverse).append(points)
+            elif not road:
+                (incoming if b == start else outgoing).append(points[-1] if b == start else points[0])
+
+    assert len(forward) == 2 and len(reverse) == 1 and incoming and outgoing
+    truck = (32218.820312, -85556.593750)
+    assert min(math.dist(truck, point) for lane in forward for point in lane) < 1.1
+    for anchor in incoming:
+        assert min(math.dist(anchor, lane[0]) for lane in forward) < 0.1
+    for anchor in outgoing:
+        assert math.dist(anchor, reverse[0][-1]) < 0.1
+
+
 if __name__ == "__main__":
+    check_two_plus_one(Path(sys.argv[1]))
     check_alignment(Path(sys.argv[1]), 3308225533301882880, 3056236349264560606)
     # The two junctions use opposite sides of the road spline.
     check_alignment(Path(sys.argv[1]), 3204432135441289026, 6861693439895076866)

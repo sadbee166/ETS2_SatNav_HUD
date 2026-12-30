@@ -27,7 +27,7 @@ ETS2_GPS_HUD/
 │       ├── windscreen_hud.*    # Standby opt-in runtime facade (MinHook DX11 Present/ResizeBuffers + camera mmap)
 │       └── scs_telemetry_collector.*  # Ready-to-wire SCS Telemetry channel & truck config binder
 ├── tests/
-│   ├── map_prep_alignment.py   # Check one-way road endpoints against junctions in an exported Europe cache
+│   ├── map_prep_alignment.py   # Check one-way and 2+1 road alignment in an exported Europe cache
 │   ├── route_tests.cpp         # Active SatNav route tests (ctest: route_trace)
 │   ├── hud_tests.cpp           # HUD core/math unit tests (ctest: hud_core_tests, requires SATNAV_BUILD_HUD=ON)
 │   └── hud_dx11_tests.cpp      # WARP DX11 dual-RTV / HDR10 renderer tests (ctest: hud_dx11_tests)

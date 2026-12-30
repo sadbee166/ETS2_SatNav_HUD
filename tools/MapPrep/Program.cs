@@ -149,7 +149,9 @@ internal sealed class Definitions
 
         int leftCount = unit.Attributes.TryGetValue("lanes_left", out var leftLanes) ? leftLanes.Count : 0;
         int rightCount = unit.Attributes.TryGetValue("lanes_right", out var rightLanes) ? rightLanes.Count : 0;
-        var center = leftCount > 0 && rightCount > 0 && (leftCount + rightCount) % 2 == 1
+        // On 2+1 roads the spline already follows the divider. Shifting it
+        // by the lane-count difference moves all three lanes by one width.
+        var center = leftCount > 0 && rightCount > 0 && leftCount + rightCount != 3 && (leftCount + rightCount) % 2 == 1
             ? (leftCount - rightCount) * width : 0;
         bool divided = leftCount > 0 && rightCount > 0;
         var leftStart = divided ? center - width / 2 : leftCount switch
