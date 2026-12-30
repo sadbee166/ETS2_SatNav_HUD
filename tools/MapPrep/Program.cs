@@ -115,6 +115,7 @@ internal record LocalLane(int From, int To, Vector3[] Points);
 
 internal sealed class Definitions
 {
+    private const float width = 4.5f;
     private readonly IFileSystem assets;
     private readonly Dictionary<string, Unit> roadUnits = new();
     private readonly Dictionary<string, string> prefabFiles = new();
@@ -148,7 +149,6 @@ internal sealed class Definitions
 
         int leftCount = unit.Attributes.TryGetValue("lanes_left", out var leftLanes) ? leftLanes.Count : 0;
         int rightCount = unit.Attributes.TryGetValue("lanes_right", out var rightLanes) ? rightLanes.Count : 0;
-        const float width = 4.5f;
         var center = leftCount > 0 && rightCount > 0 && (leftCount + rightCount) % 2 == 1
             ? (leftCount - rightCount) * width : 0;
         bool divided = leftCount > 0 && rightCount > 0;
@@ -198,6 +198,31 @@ internal sealed class Definitions
         _ => 0,
     };
 
+    private float SingleLaneOffset(Road road, bool atStart)
+    {
+        var nominal = road.LeftHandTraffic ? width / 2 : -width / 2;
+        if ((atStart ? road.BackwardItem : road.ForwardItem) is not Prefab prefab)
+            return nominal;
+
+        // Some junctions meet opposite sides of the same road spline.
+        // Measure each end independently, keeping the correction within half a lane.
+        var point = road.InterpolateCurve(atStart ? 0f : 1f);
+        var across = Vector3.Transform(Vector3.UnitX, point.Rotation);
+        var center = point.Position + across * nominal;
+        var best = float.PositiveInfinity;
+        var offset = nominal;
+        foreach (var lane in PrefabPaths(prefab))
+        {
+            if (atStart ? lane.To != road.Node.Uid : lane.From != road.ForwardNode.Uid) continue;
+            var anchor = atStart ? lane.Points[^1] : lane.Points[0];
+            var gap = Vector3.DistanceSquared(anchor, center);
+            if (gap >= best) continue;
+            best = gap;
+            offset = Math.Clamp(Vector3.Dot(anchor - point.Position, across), -width / 2, width / 2);
+        }
+        return offset;
+    }
+
     public IEnumerable<Lane> RoadPaths(Road road)
     {
         if (road.Node == null || road.ForwardNode == null || road.Length <= 0) yield break;
@@ -218,12 +243,20 @@ internal sealed class Definitions
             {
                 int pieces = Math.Max(1, (int)Math.Ceiling(road.Length / 2));
                 var points = new Vector3[pieces + 1];
-                var startOffset = start.Length == offsets.Length ? start[lane] : offsets[lane];
+                var endOffset = offsets[lane];
+                var startOffset = start.Length == offsets.Length ? start[lane] : endOffset;
+                // On forward single-lane roads with no explicit displacement,
+                // the spline follows the lane edge. Mirror the inset for left-hand traffic.
+                if (forward && left.Length + right.Length == 1 && endOffset == 0)
+                {
+                    endOffset = SingleLaneOffset(road, atStart: false);
+                    if (startOffset == 0) startOffset = SingleLaneOffset(road, atStart: true);
+                }
                 for (int i = 0; i <= pieces; i++)
                 {
                     float t = (float)i / pieces;
                     var point = road.InterpolateCurve(t);
-                    var offset = startOffset + (offsets[lane] - startOffset) * t;
+                    var offset = startOffset + (endOffset - startOffset) * t;
                     // TruckLib's tangent orientation contains yaw and pitch,
                     // but no roll. Interpolate the road nodes' bank and use
                     // that cross-section to keep the lane at surface height.
