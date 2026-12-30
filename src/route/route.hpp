@@ -49,7 +49,10 @@ struct DrivingLine {
     float arrow_interval_m = 1.0f;
     bool audio_reactive = true;
     float audio_sensitivity = 1.0f;
-    float audio_wave_speed_mps = 140.0f;
+    float audio_bass_cutoff_hz = 120.0f;
+    float audio_intensity = 1.0f;
+    float audio_pulse_duration_s = 0.35f;
+    float audio_wave_speed_mps = 32.0f;
 };
 
 struct LaneChange { Point start, end; };

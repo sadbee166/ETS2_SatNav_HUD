@@ -100,6 +100,11 @@ float AudioCapture::consume_peak() {
     return peak_.exchange(0.0f, std::memory_order_relaxed);
 }
 
+void AudioCapture::configure(float cutoff_hz, float sensitivity) {
+    cutoff_hz_.store(cutoff_hz, std::memory_order_relaxed);
+    sensitivity_.store(sensitivity, std::memory_order_relaxed);
+}
+
 void AudioCapture::run() {
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (SUCCEEDED(hr)) {
@@ -165,6 +170,8 @@ HRESULT AudioCapture::capture_loop() {
             hr = capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
             if (FAILED(hr)) break;
             const float* stereo = (flags & AUDCLNT_BUFFERFLAGS_SILENT) ? nullptr : reinterpret_cast<const float*>(data);
+            detector.configure(cutoff_hz_.load(std::memory_order_relaxed),
+                               sensitivity_.load(std::memory_order_relaxed));
             const float impulse = detector.process(stereo, frames);
             hr = capture->ReleaseBuffer(frames);
             if (FAILED(hr)) break;

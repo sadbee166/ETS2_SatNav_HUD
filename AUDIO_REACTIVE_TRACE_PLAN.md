@@ -21,13 +21,14 @@ Make the in-world driving trace react to external Windows audio (foobar2000, Spo
 2. **Bass detector & 1D wave engine (`src/route/audio_wave.hpp`, `src/route/audio_wave.cpp`)**
    - `BassDetector`:
      - Downmix stereo float32 to mono.
-     - Apply a 2nd-order Butterworth low-pass filter (~120 Hz cutoff at capture sample rate) to isolate kick drums and sub-bass.
+     - Apply a 2nd-order Butterworth low-pass filter (configurable cutoff, default 120 Hz) at the capture sample rate to isolate kick drums and sub-bass.
      - Compute short-window RMS energy (~10 ms hops) against an exponential moving baseline (auto-gain across quiet and loud tracks) with a silence noise-floor gate.
-     - Output normalized kick impulse `∈ [0, 1]`.
+     - Apply trigger sensitivity to the bass energy above baseline and output a normalized kick impulse `∈ [0, 1]`.
    - `TraceWave`:
      - Maintain a fixed-size time ring buffer (~2.5–3 s history).
-     - `advance(dt_seconds, kick_impulse)` records smoothed wave energy.
-     - `sample(distance_m)` interpolates `t - distance_m / wave_speed_mps` multiplied by exponential distance decay (`exp(-distance_m / decay_m)`), returning continuous `intensity ∈ [0, 1]` and quantized `glow_tier ∈ {0, 1, 2}`.
+     - `advance(dt_seconds, kick_impulse, pulse_duration_s)` records smoothed wave energy with a configurable decay time.
+     - Sample arc distance ahead of the moving truck, with the wave emitting at 6 m ahead of the truck's matched route position. The default 32 m/s propagation is relative to the truck, and the intensity multiplier controls glow tiers and vertical lift independently of detection sensitivity.
+     - Fade the wave with distance and during its final half-second of history, returning continuous `intensity ∈ [0, 1]` and quantized `glow_tier ∈ {0, 1, 2}`.
    - Add unit tests in `tests/audio_wave_tests.cpp` registered with `ctest`:
      - Silence stays at `0.0` (no noise-floor phantom triggers).
      - Synthetic 60 Hz kick bursts produce impulse `> 0.7`.
@@ -50,7 +51,10 @@ Make the in-world driving trace react to external Windows audio (foobar2000, Spo
    - [hud_config.hpp](src/hud/hud_config.hpp), `src/hud/hud_config.cpp`, [ets2_satnav.ini](ets2_satnav.ini): add hot-reloadable `[driving_line]` options:
      - `audio_reactive = 1`
      - `audio_sensitivity = 1.0`
-     - `audio_wave_speed_mps = 140.0`
+     - `audio_bass_cutoff_hz = 120.0`
+     - `audio_intensity = 1.0`
+     - `audio_pulse_duration_s = 0.35`
+     - `audio_wave_speed_mps = 32.0` (relative to the truck; existing configurations with the previous default of 140 m/s and no new audio keys migrate on load)
 
 5. **Build & verification**
    - Run `tools/make_assets.py --preview` and visually inspect the base / glow1 / glow2 chevron geometry and shared texture. HDR bloom must be inspected in-game.
@@ -58,6 +62,8 @@ Make the in-world driving trace react to external Windows audio (foobar2000, Spo
    - Verify in ETS2 with foobar2000 playing that kicks launch waves outward along the trace, pausing music returns to the static ribbon, and truck engine/horn audio produces no false triggers.
 
    Verification completed outside ETS2: the package contains 48 PMD variants and four shared DDS textures, with all original base assets byte-identical. A live synthetic 60 Hz burst produced peak impulse `0.000` during silence, `0.000` from the capturing process, and `1.000` from a separate process.
+
+   Follow-up verification: cutoff and sensitivity affect detection, intensity and pulse duration affect the rendered wave independently, and a moving truck retains the correct cab-relative wave position. All four native test suites pass, and the updated DLL and tuning options are installed.
 
 ---
 

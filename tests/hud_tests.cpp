@@ -453,7 +453,8 @@ void test_hud_config_parse_and_roundtrip() {
     CHECK(near(high.opacity, 1.0f));
 
     const auto line = hud::parse_hud_config("[driving_line]\nlead_distance_m=320\nlane_change_distance_m=75\narrow_length_m=1.35\narrow_interval_m=2.0\n"
-                                            "audio_reactive=0\naudio_sensitivity=1.5\naudio_wave_speed_mps=70\n");
+                                            "audio_reactive=0\naudio_sensitivity=1.5\naudio_wave_speed_mps=70\n"
+                                            "audio_bass_cutoff_hz=85\naudio_intensity=0.6\naudio_pulse_duration_s=0.5\n");
     const auto saved = hud::format_hud_config(line);
     CHECK(saved.find("lead_distance_m = 320") != std::string::npos);
     CHECK(saved.find("lane_change_distance_m = 75") != std::string::npos);
@@ -468,6 +469,19 @@ void test_hud_config_parse_and_roundtrip() {
     CHECK(!saved_line.driving_line.audio_reactive);
     CHECK(near(saved_line.driving_line.audio_sensitivity, 1.5f));
     CHECK(near(saved_line.driving_line.audio_wave_speed_mps, 70.0f));
+    CHECK(near(line.driving_line.audio_bass_cutoff_hz, 85.0f));
+    CHECK(near(line.driving_line.audio_intensity, 0.6f));
+    CHECK(near(line.driving_line.audio_pulse_duration_s, 0.5f));
+    CHECK(near(saved_line.driving_line.audio_bass_cutoff_hz, 85.0f));
+    CHECK(near(saved_line.driving_line.audio_intensity, 0.6f));
+    CHECK(near(saved_line.driving_line.audio_pulse_duration_s, 0.5f));
+
+    const auto old_audio = hud::parse_hud_config("[driving_line]\naudio_wave_speed_mps=140\n");
+    CHECK(near(old_audio.driving_line.audio_wave_speed_mps, 32.0f));
+    const auto custom_audio = hud::parse_hud_config("[driving_line]\naudio_wave_speed_mps=55\n");
+    CHECK(near(custom_audio.driving_line.audio_wave_speed_mps, 55.0f));
+    const auto new_audio = hud::parse_hud_config("[driving_line]\naudio_wave_speed_mps=140\naudio_intensity=1\n");
+    CHECK(near(new_audio.driving_line.audio_wave_speed_mps, 140.0f));
 
     // format_hud_config -> parse_hud_config round-trip.
     const std::string formatted = hud::format_hud_config(parsed);

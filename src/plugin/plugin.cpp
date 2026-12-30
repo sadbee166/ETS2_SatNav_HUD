@@ -120,7 +120,9 @@ void apply_hud_config() {
 #endif
 
 void apply_audio_config() {
-    if (render_ready && hud_config.driving_line.audio_reactive) {
+    const auto& line = hud_config.driving_line;
+    if (render_ready && line.audio_reactive) {
+        audio_capture.configure(line.audio_bass_cutoff_hz, line.audio_sensitivity);
         audio_capture.start();
     } else {
         audio_capture.stop();
@@ -314,7 +316,7 @@ void update_trace() {
     std::vector<satnav::LaneChange> changes;
     const auto& line = hud_config.driving_line;
     const float kick = audio_capture.consume_peak();
-    if (line.audio_reactive) trace_wave.advance(dt, kick * line.audio_sensitivity);
+    if (line.audio_reactive) trace_wave.advance(dt, kick, line.audio_pulse_duration_s);
     auto path = satnav::build_trace(map, route, *truck, horizon, previous_path, &changes, line);
     if (now - last_diagnostic >= 2500) {
         last_diagnostic = now;
@@ -340,7 +342,10 @@ void update_trace() {
     for (const auto& segment : segments) {
         const auto& a = segment.start;
         const auto& b = segment.end;
-        const auto wave = line.audio_reactive ? trace_wave.sample(segment.center_distance_m, line.audio_wave_speed_mps)
+        // Each station is measured from the truck's current matched position,
+        // so the emitter and traveling pulse move with the truck.
+        const auto wave = line.audio_reactive ? trace_wave.sample(segment.center_distance_m, line.audio_wave_speed_mps,
+                                                                  line.audio_intensity)
                                              : satnav::WaveSample{};
         const float lift = road_offset + 0.07f * wave.intensity;
         pieces.push_back({rto::world::piece_transform(a.x, a.y + lift, a.z,

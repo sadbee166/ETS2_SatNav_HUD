@@ -13,6 +13,7 @@ public:
     ~AudioCapture();
     void start();
     void stop();
+    void configure(float cutoff_hz, float sensitivity);
     float consume_peak();
 
 private:
@@ -21,6 +22,8 @@ private:
 
     HANDLE stop_event_ = nullptr;
     std::thread worker_;
+    std::atomic<float> cutoff_hz_{120.0f};
+    std::atomic<float> sensitivity_{1.0f};
     std::atomic<float> peak_{0.0f};
     static_assert(std::atomic<float>::is_always_lock_free);
 };

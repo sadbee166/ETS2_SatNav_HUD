@@ -203,9 +203,15 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "arrow_interval_m = " << std::setprecision(3) << clamped.driving_line.arrow_interval_m << "\n"
         << "; 外部音频低音驱动箭头发光（1 = 开，0 = 关），不包含游戏自身音频。\n"
         << "audio_reactive = " << (clamped.driving_line.audio_reactive ? 1 : 0) << "\n"
-        << "; 低音灵敏度倍率（1.0 为默认值）。\n"
+        << "; 低音触发灵敏度倍率（1.0 为默认值）。\n"
         << "audio_sensitivity = " << clamped.driving_line.audio_sensitivity << "\n"
-        << "; 光波沿驾驶路线传播的速度，单位为米/秒。\n"
+        << "; 低通滤波截止频率（赫兹）[20 .. 400]，越低越专注于深低音。\n"
+        << "audio_bass_cutoff_hz = " << clamped.driving_line.audio_bass_cutoff_hz << "\n"
+        << "; 光波发光和抬升的强度倍率（0 = 关闭视觉效果，1.0 为默认值）。\n"
+        << "audio_intensity = " << clamped.driving_line.audio_intensity << "\n"
+        << "; 每次低音脉冲的衰减时间（秒）[0.05 .. 2.0]。\n"
+        << "audio_pulse_duration_s = " << clamped.driving_line.audio_pulse_duration_s << "\n"
+        << "; 相对于行驶中卡车的光波前进速度，单位为米/秒。\n"
         << "audio_wave_speed_mps = " << clamped.driving_line.audio_wave_speed_mps << "\n";
     return oss.str();
 }
@@ -215,8 +221,9 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     std::ostringstream problems;
     std::string section;
 
-    constexpr std::uint32_t kAllKnownKeysMask = (1u << 30) - 1u;
-    std::uint32_t seen_keys = 0;
+    constexpr std::uint64_t kAllKnownKeysMask = (1ull << 33) - 1ull;
+    constexpr std::uint64_t kNewAudioKeysMask = (1ull << 30) | (1ull << 31) | (1ull << 32);
+    std::uint64_t seen_keys = 0;
 
     bool has_primary = false;
     bool has_primary_dim = false;
@@ -281,6 +288,24 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
             if (parse_float_strict(val, sensitivity) && std::isfinite(sensitivity) && sensitivity >= 0.0f)
                 cfg.driving_line.audio_sensitivity = sensitivity;
             else problems << " invalid sensitivity for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.audio_bass_cutoff_hz") {
+            seen_keys |= 1ull << 30;
+            float cutoff;
+            if (parse_float_strict(val, cutoff) && cutoff >= 20.0f && cutoff <= 400.0f)
+                cfg.driving_line.audio_bass_cutoff_hz = cutoff;
+            else problems << " invalid cutoff for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.audio_intensity") {
+            seen_keys |= 1ull << 31;
+            float intensity;
+            if (parse_float_strict(val, intensity) && std::isfinite(intensity) && intensity >= 0.0f)
+                cfg.driving_line.audio_intensity = intensity;
+            else problems << " invalid intensity for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.audio_pulse_duration_s") {
+            seen_keys |= 1ull << 32;
+            float duration;
+            if (parse_float_strict(val, duration) && duration >= 0.05f && duration <= 2.0f)
+                cfg.driving_line.audio_pulse_duration_s = duration;
+            else problems << " invalid pulse duration for '" << id << "': '" << val << "';";
         } else if (id == "driving_line.audio_wave_speed_mps") {
             seen_keys |= 1u << 29;
             float speed;
@@ -406,6 +431,10 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
         if (!has_glass_fill) cfg.palette.glass_fill = scale_rgb(cfg.palette.primary, 0.09f);
     }
 
+    // Existing INIs with the previous default speed adopt the slower wave on
+    // their first load. Configs that already expose the new settings keep it.
+    if ((seen_keys & kNewAudioKeysMask) == 0 && cfg.driving_line.audio_wave_speed_mps == 140.0f)
+        cfg.driving_line.audio_wave_speed_mps = satnav::DrivingLine{}.audio_wave_speed_mps;
     clamp_hud_config(cfg);
     if (has_missing_keys) *has_missing_keys = (seen_keys != kAllKnownKeysMask);
     if (report) {
