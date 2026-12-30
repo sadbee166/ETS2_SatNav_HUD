@@ -2,8 +2,11 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 
 namespace hud {
+
+struct MapView;
 
 struct Vec2 {
     float x = 0.0f;
@@ -68,6 +71,8 @@ struct TelemetrySnapshot {
     float navigation_distance_m = 0.0f;   // truck.navigation.distance
     float navigation_time_s = 0.0f;       // truck.navigation.time
 
+    std::shared_ptr<const MapView> minimap;
+
     // Cabin / head anchors in vehicle space (meters, +X right, +Y up, -Z forward)
     std::uint32_t truck_config_revision = 0;
     Vec3 cabin_position{0.0f, 1.8f, -1.2f};
@@ -118,6 +123,7 @@ struct WindscreenMount {
 struct HudVisibility {
     bool show_roll = true;
     bool show_pitch = true;
+    bool show_map = true;
     bool show_heading = true;
     bool show_flight_path_marker = true;
     bool show_boresight = true;

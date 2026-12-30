@@ -1,4 +1,5 @@
 #include "hud/dx11_windscreen_renderer.hpp"
+#include "hud/minimap.hpp"
 #include "hud/hud_config.hpp"
 #include "hud/hud_model.hpp"
 #include "hud/windscreen_math.hpp"
@@ -69,6 +70,7 @@ hud::HudFrameState make_active_state() {
     t.heading_deg = 45.0f;
     t.navigation_distance_m = 1420.0f;
     t.navigation_time_s = 120.0f;
+    t.minimap = std::make_shared<hud::MapView>();
     return hud::build_hud_state(t, 0.5);
 }
 
@@ -155,7 +157,7 @@ int main() try {
     check(sdr_g_sum > sdr_r_sum && sdr_g_sum > sdr_b_sum, "Default palette renders green-dominant HUD");
 
     const char* visibility_keys[] = {"show_roll", "show_pitch", "show_heading",
-        "show_flight_path_marker", "show_boresight", "show_combiner_brackets"};
+        "show_flight_path_marker", "show_boresight", "show_combiner_brackets", "show_map"};
     for (const char* key : visibility_keys) {
         auto hidden = state;
         hidden.visibility = hud::parse_hud_config(std::string("[hud]\n") + key + " = 0\n").visibility;

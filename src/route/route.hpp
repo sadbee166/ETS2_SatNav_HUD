@@ -32,6 +32,7 @@ public:
     void add(Lane lane);
     const std::vector<Lane>& outgoing(NodeId from) const;
     const std::vector<NodeId>& predecessors(NodeId to) const;
+    const auto& lanes_by_node() const { return lanes_; }
     std::size_t lane_count() const { return lane_count_; }
 
 private:

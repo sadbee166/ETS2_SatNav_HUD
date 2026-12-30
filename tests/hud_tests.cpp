@@ -1,5 +1,6 @@
 #include "hud/hud_config.hpp"
 #include "hud/hud_model.hpp"
+#include "hud/minimap.hpp"
 #include "hud/windscreen_math.hpp"
 
 #include <cmath>
@@ -101,6 +102,31 @@ void test_rpm_and_shift_lights() {
     CHECK(flash_on.powertrain.redline);
     CHECK(flash_on.powertrain.shift_flash_on != flash_off.powertrain.shift_flash_on);
     CHECK(flash_on.powertrain.shift_leds[11] == hud::ShiftLedState::flash);
+}
+
+void test_minimap() {
+    satnav::MapGraph graph;
+    graph.add({1, 2, {{-600, 0, -20}, {600, 0, -20}}});
+    graph.add({2, 3, {{500, 0, 500}, {501, 0, 500}}});
+    hud::Minimap map(graph);
+    satnav::Pose truck{{-10, 0, -20}, {1, 0, 0}};
+    const satnav::Point path[] = {truck.position, {10, 0, 20}};
+    auto view = map.project(truck, path);
+    CHECK(view.roads.size() == 1);
+    if (!view.roads.empty()) {
+        CHECK(near(view.roads[0].a.y, 40));
+        CHECK(near(view.roads[0].b.y, -100));
+    }
+    CHECK(view.route.size() == 1);
+    if (!view.route.empty()) {
+        CHECK(near(view.route[0].b.x, 40));
+        CHECK(near(view.route[0].b.y, -20));
+    }
+    truck.forward = {0, 0, -1};
+    view = map.project(truck, {});
+    CHECK(view.route.empty());
+    CHECK(view.roads.size() == 1);
+    if (!view.roads.empty()) CHECK(near(view.roads[0].b.x, 100));
 }
 
 void test_heading_wrap_and_attitude() {
@@ -378,7 +404,7 @@ void test_hud_config_parse_and_roundtrip() {
     CHECK(near(def_mount.opacity, 0.92f));
 
     const char* visibility_keys[] = {"show_roll", "show_pitch", "show_heading",
-        "show_flight_path_marker", "show_boresight", "show_combiner_brackets"};
+        "show_flight_path_marker", "show_boresight", "show_combiner_brackets", "show_map"};
     for (const char* key : visibility_keys) {
         CHECK(hud::format_hud_config(def).find(std::string(key) + " = 1") != std::string::npos);
         std::string visibility_report;
@@ -667,6 +693,7 @@ int main() {
     test_gear_and_nav_formatting();
     test_speed_tape_and_overspeed();
     test_rpm_and_shift_lights();
+    test_minimap();
     test_heading_wrap_and_attitude();
     test_g_force_clamping();
     test_windscreen_quad_projection_and_lhd_rhd();

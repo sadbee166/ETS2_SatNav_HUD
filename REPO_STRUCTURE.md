@@ -25,6 +25,7 @@ ETS2_GPS_HUD/
 │       ├── hud_config.*        # ets2_satnav.ini parser/formatter/loader for [driving_line], HUD placement, scale, toggle and [hud.colors]
 │       ├── windscreen_math.*   # 3D cab-anchored quad projection & Local\ETS2LACameraProps decoder
 │       ├── hud_model.*         # Deterministic speed/heading tapes, pitch ladder, shift lights, G-force, nav formatting
+│       ├── minimap.*           # Spatial lane index and heading-up projection of nearby roads and route
 │       ├── hud_painter.*       # Dear ImGui ImDrawList avionics + racing dashboard renderer (1280x720)
 │       ├── dx11_windscreen_renderer.* # Offscreen DX11 texture + HLSL 3D windscreen quad shader + state guard
 │       ├── windscreen_hud.*    # Standby opt-in runtime facade (MinHook DX11 Present/ResizeBuffers + camera mmap)

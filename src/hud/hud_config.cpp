@@ -162,6 +162,7 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "; 姿态 HUD 元素的显示状态（1 = 显示，0 = 隐藏）\n"
         << "show_roll = " << (clamped.visibility.show_roll ? 1 : 0) << "\n"
         << "show_pitch = " << (clamped.visibility.show_pitch ? 1 : 0) << "\n"
+        << "show_map = " << (clamped.visibility.show_map ? 1 : 0) << "\n"
         << "show_heading = " << (clamped.visibility.show_heading ? 1 : 0) << "\n"
         << "show_flight_path_marker = " << (clamped.visibility.show_flight_path_marker ? 1 : 0) << "\n"
         << "show_boresight = " << (clamped.visibility.show_boresight ? 1 : 0) << "\n"
@@ -208,7 +209,7 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     std::ostringstream problems;
     std::string section;
 
-    constexpr std::uint32_t kAllKnownKeysMask = (1u << 26) - 1u;
+    constexpr std::uint32_t kAllKnownKeysMask = (1u << 27) - 1u;
     std::uint32_t seen_keys = 0;
 
     bool has_primary = false;
@@ -276,6 +277,10 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
         } else if (id == "hud.show_pitch") {
             seen_keys |= 1u << 21;
             if (!parse_bool_strict(val, cfg.visibility.show_pitch))
+                problems << " invalid bool for '" << id << "': '" << val << "';";
+        } else if (id == "hud.show_map") {
+            seen_keys |= 1u << 26;
+            if (!parse_bool_strict(val, cfg.visibility.show_map))
                 problems << " invalid bool for '" << id << "': '" << val << "';";
         } else if (id == "hud.show_heading") {
             seen_keys |= 1u << 22;

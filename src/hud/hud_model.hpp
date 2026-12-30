@@ -93,6 +93,7 @@ struct HudFrameState {
     PowertrainState powertrain;
     AttitudeHeadingState attitude;
     DynamicsNavState dynamics;
+    std::shared_ptr<const MapView> minimap;
 };
 
 std::string format_gear(std::int32_t displayed_gear);

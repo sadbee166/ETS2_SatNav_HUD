@@ -4,19 +4,22 @@ The first prototype renders a road-aligned SatNav driving ribbon inside the ETS2
 
 The current testing target is ETS2 1.62.4.2, Windows x64, DirectX 11 and the driver's seat view. See [PLAN.md](PLAN.md) for milestones and acceptance criteria.
 
-## HUD attitude display
+## HUD display
 
-Edit `Documents\Euro Truck Simulator 2\ets2_satnav.ini` to toggle each attitude element independently. Changes reload while driving. Use `1` to show an element or `0` to hide it.
+Edit `Documents\Euro Truck Simulator 2\ets2_satnav.ini` to toggle each element independently. Changes reload while driving. Use `1` to show an element or `0` to hide it.
 
 ```ini
 [hud]
 show_roll = 1
 show_pitch = 1
+show_map = 1
 show_heading = 1
 show_flight_path_marker = 1
 show_boresight = 1
 show_combiner_brackets = 1
 ```
+
+`show_map` shows nearby roads and junctions with the truck facing up. The rings mark 50 and 100 metres in game coordinates. The active driving line uses the accent color. Roads remain visible without a route. Set `show_map = 0` to restore the original SATNAV layout.
 
 `show_roll` controls the bank scale and pointer. `show_pitch` controls the artificial horizon and pitch ladder. `show_heading` controls the compass tape and digital heading.
 

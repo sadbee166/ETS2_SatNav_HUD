@@ -1,4 +1,5 @@
 #include "hud/hud_painter.hpp"
+#include "hud/minimap.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -427,6 +428,27 @@ void paint_powertrain_cluster(ImDrawList* draw, const HudFrameState& s, const Hu
     }
 }
 
+void paint_minimap(ImDrawList* draw, const MapView& view, const PaintPalette& pal) {
+    constexpr float scale = 74.0f / MapView::half_width;
+    const ImVec2 center{867, 635};
+    auto screen = [&](Vec2 p) { return ImVec2{center.x + scale * p.x, center.y + scale * p.y}; };
+    draw_chamfer_box(draw, {788, 556}, {946, 670}, 8, pal.glass_fill(145), pal.primary_dim(170), 1.8f);
+    draw->PushClipRect(screen({-MapView::half_width, -MapView::ahead}),
+                       screen({MapView::half_width, MapView::behind}), true);
+    for (float meters : {50.0f, 100.0f})
+        draw->AddCircle(center, meters * scale, pal.primary_dim(85), 64, 1.2f);
+    const auto roads = pal.primary_dim(165);
+    for (auto line : view.roads)
+        draw->AddLine(screen(line.a), screen(line.b), roads, 2.2f);
+    for (auto line : view.route)
+        draw->AddLine(screen(line.a), screen(line.b), pal.shadow(190), 7.0f);
+    for (auto line : view.route)
+        draw->AddLine(screen(line.a), screen(line.b), pal.accent(), 4.0f);
+    draw->AddTriangleFilled({867, 621}, {878, 645}, {856, 645}, pal.shadow(235));
+    draw->AddTriangleFilled({867, 625}, {875, 643}, {859, 643}, pal.primary(255));
+    draw->PopClipRect();
+}
+
 void paint_bottom_strip(ImDrawList* draw, const HudFrameState& s, const HudFonts& f, const PaintPalette& pal) {
     const ImU32 pri = pal.primary();
     const ImU32 dim = pal.primary_dim(145);
@@ -483,8 +505,10 @@ void paint_bottom_strip(ImDrawList* draw, const HudFrameState& s, const HudFonts
     }
 
     // 3. Right-center SatNav Distance & ETA Block
-    const float nx0 = 788.0f;
-    const float nx1 = 946.0f;
+    const bool show_map = s.visibility.show_map && s.minimap;
+    if (show_map) paint_minimap(draw, *s.minimap, pal);
+    const float nx0 = show_map ? 960.0f : 788.0f;
+    const float nx1 = nx0 + 158.0f;
     const float ny0 = 594.0f;
     const float ny1 = 670.0f;
     draw_chamfer_box(draw, {nx0, ny0}, {nx1, ny1}, 8.0f, pal.glass_fill(105),

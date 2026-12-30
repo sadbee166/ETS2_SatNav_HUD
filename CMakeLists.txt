@@ -42,7 +42,9 @@ if(SATNAV_BUILD_HUD)
     add_library(hud_core STATIC
         src/hud/hud_config.cpp
         src/hud/hud_model.cpp
+        src/hud/minimap.cpp
         src/hud/windscreen_math.cpp)
+    target_link_libraries(hud_core PUBLIC satnav_core)
     target_include_directories(hud_core PUBLIC src)
 
     add_executable(hud_tests tests/hud_tests.cpp)

@@ -79,6 +79,7 @@ float wrap_heading_deg(float deg) {
 
 HudFrameState build_hud_state(const TelemetrySnapshot& t, double time_sec) {
     HudFrameState out{};
+    out.minimap = t.minimap;
     out.active = t.electric_enabled;
 
     // --- 1. Left Speed Tape ---

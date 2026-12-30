@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "hud/dx11_windscreen_renderer.hpp"
+#include "hud/minimap.hpp"
 #include "hud/hud_config.hpp"
 #include "hud/hud_model.hpp"
 #include "hud/windscreen_math.hpp"
@@ -437,6 +438,16 @@ int main(int argc, char** argv) {
         const auto camera = make_simulated_camera(telemetry, g_app.width, g_app.height);
         auto frame = hud::build_hud_state(telemetry, t_sec);
         frame.visibility = g_app.hud_config.visibility;
+        static const auto junction = [] {
+            auto view = std::make_shared<hud::MapView>();
+            view->roads = {{{0, 40}, {0, -100}}, {{-9, 40}, {-9, -100}},
+                           {{-100, -60}, {100, -60}}, {{-70, -60}, {-70, 40}},
+                           {{63, -100}, {63, 40}}, {{-9, 18}, {-70, 18}}};
+            view->route = {{{0, 0}, {0, -45}}, {{0, -45}, {4, -55}},
+                           {{4, -55}, {14, -60}}, {{14, -60}, {100, -60}}};
+            return view;
+        }();
+        frame.minimap = junction;
         const auto quad = projector.project(telemetry, camera, mount);
 
         // Dark twilight cabin-windscreen backdrop

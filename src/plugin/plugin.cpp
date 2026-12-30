@@ -23,6 +23,7 @@
 
 #ifdef SATNAV_ENABLE_HUD
 #include "hud/hud_config.hpp"
+#include "hud/minimap.hpp"
 #include "hud/scs_telemetry_collector.hpp"
 #include "hud/windscreen_hud.hpp"
 #endif
@@ -103,6 +104,7 @@ ULONGLONG last_hud_config_check = 0;
 ULONGLONG last_hud_hotkey_repeat = 0;
 ULONGLONG last_hud_nudge_ms = 0;
 bool hud_ready = false;
+std::optional<hud::Minimap> minimap;
 
 void apply_hud_config() {
     windscreen_hud.set_mount(hud_config.to_mount());
@@ -355,7 +357,13 @@ SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_conte
             const ULONGLONG now = GetTickCount64();
             if (hud_ready) poll_hud_hotkeys(now);
             poll_hud_config(now);
-            if (hud_ready && hud_config.enabled) windscreen_hud.update(hud_collector.snapshot());
+            if (hud_ready && hud_config.enabled) {
+                auto telemetry = hud_collector.snapshot();
+                if (truck && hud_config.visibility.show_map) {
+                    telemetry.minimap = std::make_shared<hud::MapView>(minimap->project(*truck, previous_path));
+                }
+                windscreen_hud.update(telemetry);
+            }
         }
 #endif
         break;
@@ -372,6 +380,9 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
     rto::log::info("ETS2 SatNav driving trace starting", true);
     try {
         map = satnav::MapGraph::load(cache_path());
+#ifdef SATNAV_ENABLE_HUD
+        minimap.emplace(map);
+#endif
         rto::log::info("Loaded " + std::to_string(map.lane_count()) + " directed lanes", true);
     } catch (const std::exception& error) {
         rto::log::error(error.what(), true);
@@ -437,6 +448,7 @@ SCSAPI_VOID scs_telemetry_shutdown() {
 #ifdef SATNAV_ENABLE_HUD
     flush_hud_config();
     windscreen_hud.shutdown();
+    minimap.reset();
     hud_ready = false;
 #endif
     rto::world::release_models();
