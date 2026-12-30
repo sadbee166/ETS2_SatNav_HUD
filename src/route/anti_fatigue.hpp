@@ -22,7 +22,7 @@ float signed_lateral_offset(Point truck, std::span<const Point> path);
 class AntiFatigueController {
 public:
     void reset();
-    // Filters and recolors one fresh frame of arrow geometry. The first piece
+    // Filters and decorates one fresh frame of arrow geometry. The first piece
     // index is supplied by RibbonSmoother and stays anchored as the cab moves.
     void process(std::vector<Segment>& segments, const AntiFatigueInput& input,
                  const AntiFatigueConfig& config, std::int64_t first_piece_index,
@@ -31,7 +31,11 @@ public:
 private:
     double monotony_seconds_ = 0.0;
     double drift_seconds_ = 0.0;
-    double flash_seconds_ = 0.0;
+    double glow_phase_ = 0.0;
+    float glow_release_s_ = 0.0f;
+    float glow_release_intensity_ = 0.0f;
+    int drift_candidate_side_ = 0;
+    int drift_side_ = 0;
     bool drift_active_ = false;
 };
 

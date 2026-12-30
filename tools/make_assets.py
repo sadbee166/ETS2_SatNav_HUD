@@ -24,6 +24,9 @@ BOUND_RADIUS = 0.80
 MODEL_LENGTHS = (0.5, 1.0, 1.5, 2.0)
 GLOW_HALF_WIDTHS = (HALF_WIDTH, 0.61, 0.67)
 GLOW_LUMINANCE = (1.8, 3.2, 5.0)
+DRIFT_GLOW_LEVELS = 12
+DRIFT_GLOW_HALF_WIDTH = 0.65
+DRIFT_GLOW_END_FADE = 0.08
 
 # (body_rgb, core_rgb, rim_rgb) in sRGB 0..255
 BAND_PALETTES = {
@@ -107,6 +110,23 @@ def render_forza_arrow(body_rgb, core_rgb, rim_rgb, size=TEX_SIZE):
     rgba = np.empty((size, size, 4), dtype=np.uint8)
     rgba[..., :3] = np.clip(np.round(out_rgb), 0, 255).astype(np.uint8)
     rgba[..., 3] = np.clip(np.round(alpha * 255.0), 0, 255).astype(np.uint8)
+    return rgba
+
+
+def render_drift_glow(strength, size=TEX_SIZE):
+    """Feathered amber light with a warm core and transparent perimeter."""
+    axis = (np.arange(size, dtype=np.float32) + 0.5) / size
+    x = np.abs(2.0 * axis - 1.0)
+    across = np.cos(np.pi * x / 2.0) ** 2
+    ends = np.clip(np.minimum(axis, 1.0 - axis) / DRIFT_GLOW_END_FADE, 0.0, 1.0)
+    ends = ends * ends * (3.0 - 2.0 * ends)
+    alpha = 0.68 * strength * ends[:, None] * across[None, :]
+    amber = np.array([255, 144, 32], dtype=np.float32)
+    core = np.array([255, 228, 155], dtype=np.float32)
+    rgb = amber + (core - amber) * across[:, None] ** 2
+    rgba = np.empty((size, size, 4), dtype=np.uint8)
+    rgba[..., :3] = np.round(rgb)[None, :, :].astype(np.uint8)
+    rgba[..., 3] = np.round(alpha * 255.0).astype(np.uint8)
     return rgba
 
 
@@ -284,6 +304,30 @@ def build_package(output_path=None, preview_path=None):
                 variant = f"{model}_{i + 1}"
                 files[variant + ".pmd"] = make_pmd(model + ".mat")
                 files[variant + ".pmg"] = pmg
+
+    # Placement is animated continuously by the plugin. Prism3D's placement
+    # transform has no per-instance opacity, so use twelve feathered materials.
+    drift_pmgs = []
+    for length in MODEL_LENGTHS:
+        # Adjacent glow quads overlap at their feathered ends when the arrow
+        # length matches the placement interval, as on the default trace.
+        half_length = length / (2.0 * (1.0 - DRIFT_GLOW_END_FADE))
+        drift_pmgs.append(make_flat_arrow_pmg(
+            half_width=DRIFT_GLOW_HALF_WIDTH, half_length=half_length,
+            radius=(DRIFT_GLOW_HALF_WIDTH**2 + half_length**2)**0.5 + 0.06
+        ))
+    for level in range(1, DRIFT_GLOW_LEVELS + 1):
+        model = f"/model/rto_guides/line_drift_{level}"
+        rgba = render_drift_glow(level / DRIFT_GLOW_LEVELS)
+        files[model + ".dds"] = encode_dds_a8r8g8b8(rgba)
+        files[model + ".tobj"] = make_mipmapped_tobj(model + ".dds")
+        files[model + ".mat"] = make_material(
+            (255, 255, 255), model + ".tobj", (3.2, 200.0), "eut2.dif.lum.over"
+        )
+        for i, pmg in enumerate(drift_pmgs):
+            variant = f"{model}_{i + 1}"
+            files[variant + ".pmd"] = make_pmd(model + ".mat")
+            files[variant + ".pmg"] = pmg
 
     files["/manifest.sii"] = (
         b'SiiNunit\n{\nmod_package : .satnav {\n package_version: "0.3"\n'

@@ -481,7 +481,7 @@ void test_hud_config_parse_and_roundtrip() {
         "cruise_cadence=0\ncadence_draw=4\ncadence_skip=3\nmonotony_pulse=0\n"
         "cruise_speed_mps=20\nmonotony_trigger_s=60\npulse_speed_mps=90\npulse_period_s=3\n"
         "lane_drift_alert=0\ndrift_threshold_m=0.9\ndrift_clear_m=0.5\n"
-        "drift_debounce_s=0.6\ndrift_flash_distance_m=40\ndrift_flash_hz=4\n");
+        "drift_debounce_s=0.6\ndrift_glow_distance_m=40\ndrift_glow_period_s=1.4\n");
     const auto fatigue_formatted = hud::format_hud_config(fatigue);
     const auto fatigue_saved = hud::parse_hud_config(fatigue_formatted);
     const auto shared = fatigue_formatted.find("master and shared speed settings");
@@ -494,7 +494,8 @@ void test_hud_config_parse_and_roundtrip() {
     CHECK(fatigue_formatted.find("near_cutout_m =") > cutout && fatigue_formatted.find("near_cutout_m =") < cadence);
     CHECK(fatigue_formatted.find("cadence_skip =") > cadence && fatigue_formatted.find("cadence_skip =") < pulse);
     CHECK(fatigue_formatted.find("monotony_trigger_s =") > pulse && fatigue_formatted.find("pulse_period_s =") < drift);
-    CHECK(fatigue_formatted.find("drift_flash_hz =") > drift);
+    CHECK(fatigue_formatted.find("drift_glow_period_s =") > drift);
+    CHECK(fatigue_formatted.find("drift_flash_hz =") == std::string::npos);
     const auto& anti = fatigue_saved.driving_line.anti_fatigue;
     CHECK(!anti.enabled && !anti.near_cutout && !anti.cruise_cadence && !anti.monotony_pulse && !anti.lane_drift_alert);
     CHECK(near(anti.near_cutout_m, 18.0f) && near(anti.spacing_speed_mps, 15.0f));
@@ -502,7 +503,12 @@ void test_hud_config_parse_and_roundtrip() {
     CHECK(near(anti.cruise_speed_mps, 20.0f) && near(anti.monotony_trigger_s, 60.0f));
     CHECK(near(anti.pulse_speed_mps, 90.0f) && near(anti.pulse_period_s, 3.0f));
     CHECK(near(anti.drift_threshold_m, 0.9f) && near(anti.drift_clear_m, 0.5f));
-    CHECK(near(anti.drift_debounce_s, 0.6f) && near(anti.drift_flash_distance_m, 40.0f) && near(anti.drift_flash_hz, 4.0f));
+    CHECK(near(anti.drift_debounce_s, 0.6f) && near(anti.drift_glow_distance_m, 40.0f) && near(anti.drift_glow_period_s, 1.4f));
+    std::string old_drift_report;
+    const auto old_drift = hud::parse_hud_config("[driving_line]\ndrift_flash_distance_m=42\ndrift_flash_hz=6\n", &old_drift_report);
+    CHECK(old_drift_report.empty());
+    CHECK(near(old_drift.driving_line.anti_fatigue.drift_glow_distance_m, 42.0f));
+    CHECK(near(old_drift.driving_line.anti_fatigue.drift_glow_period_s, 1.0f));
     std::string invalid_fatigue_report;
     const auto invalid_fatigue = hud::parse_hud_config("[driving_line]\npulse_period_s=0\ncadence_draw=0\n", &invalid_fatigue_report);
     CHECK(!invalid_fatigue_report.empty());

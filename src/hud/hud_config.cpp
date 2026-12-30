@@ -40,7 +40,7 @@ constexpr AntiFatigueToggle fatigue_toggles[] = {
     {"near_cutout", &AntiFatigueConfig::near_cutout, "Hide near-hood cruise arrows at highway speed.", AntiFatigueGroup::cutout},
     {"cruise_cadence", &AntiFatigueConfig::cruise_cadence, "Group straight cruise arrows into a repeating pattern.", AntiFatigueGroup::cadence},
     {"monotony_pulse", &AntiFatigueConfig::monotony_pulse, "Runway pulse after sustained straight cruise.", AntiFatigueGroup::monotony},
-    {"lane_drift_alert", &AntiFatigueConfig::lane_drift_alert, "Flash nearby arrows during unsignaled lane drift.", AntiFatigueGroup::drift},
+    {"lane_drift_alert", &AntiFatigueConfig::lane_drift_alert, "Glow flows toward the trace during unsignaled lane drift.", AntiFatigueGroup::drift},
 };
 
 struct AntiFatigueNumber {
@@ -60,8 +60,8 @@ constexpr AntiFatigueNumber fatigue_numbers[] = {
     {"drift_threshold_m", &AntiFatigueConfig::drift_threshold_m, 0.001f, "Lateral displacement that triggers a drift alert (m).", AntiFatigueGroup::drift},
     {"drift_clear_m", &AntiFatigueConfig::drift_clear_m, 0.001f, "Lateral displacement below which an alert clears (m).", AntiFatigueGroup::drift},
     {"drift_debounce_s", &AntiFatigueConfig::drift_debounce_s, 0.0f, "Seconds of continuous drift before alerting.", AntiFatigueGroup::drift},
-    {"drift_flash_distance_m", &AntiFatigueConfig::drift_flash_distance_m, 0.001f, "Distance ahead covered by the drift flash (m).", AntiFatigueGroup::drift},
-    {"drift_flash_hz", &AntiFatigueConfig::drift_flash_hz, 0.001f, "Yellow/red cycles per second during a drift alert.", AntiFatigueGroup::drift},
+    {"drift_glow_distance_m", &AntiFatigueConfig::drift_glow_distance_m, 0.001f, "Distance ahead covered by the drift glow (m).", AntiFatigueGroup::drift},
+    {"drift_glow_period_s", &AntiFatigueConfig::drift_glow_period_s, 0.001f, "Seconds for each inward glow sweep.", AntiFatigueGroup::drift},
 };
 
 struct AntiFatigueCount {
@@ -301,6 +301,8 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     bool has_primary_dim = false;
     bool has_shadow = false;
     bool has_glass_fill = false;
+    bool has_drift_glow_distance = false;
+    float legacy_drift_distance = 0.0f;
 
     std::size_t pos = 0;
     while (pos < text.size()) {
@@ -331,6 +333,16 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
         const std::string id = section.empty() ? key : (section + "." + key);
 
         if (section == "driving_line") {
+            // Migrate deployed flash settings to the directional glow. The old
+            // flash rate does not describe the speed of an inward sweep.
+            if (key == "drift_flash_hz") continue;
+            if (key == "drift_flash_distance_m") {
+                float value;
+                if (parse_float_strict(val, value) && std::isfinite(value) && value >= 0.001f)
+                    legacy_drift_distance = value;
+                else problems << " invalid anti-fatigue setting '" << id << "': '" << val << "';";
+                continue;
+            }
             auto& fatigue = cfg.driving_line.anti_fatigue;
             std::uint64_t bit = 1ull << 33;
             bool found = false;
@@ -349,7 +361,10 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
                     float value;
                     found = true;
                     valid = parse_float_strict(val, value) && std::isfinite(value) && value >= setting.minimum;
-                    if (valid) fatigue.*setting.value = value;
+                    if (valid) {
+                        fatigue.*setting.value = value;
+                        if (key == "drift_glow_distance_m") has_drift_glow_distance = true;
+                    }
                     seen_keys |= bit;
                     break;
                 }
@@ -550,6 +565,8 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     // their first load. Configs that already expose the new settings keep it.
     if ((seen_keys & kNewAudioKeysMask) == 0 && cfg.driving_line.audio_wave_speed_mps == 140.0f)
         cfg.driving_line.audio_wave_speed_mps = satnav::DrivingLine{}.audio_wave_speed_mps;
+    if (!has_drift_glow_distance && legacy_drift_distance > 0.0f)
+        cfg.driving_line.anti_fatigue.drift_glow_distance_m = legacy_drift_distance;
     clamp_hud_config(cfg);
     if (has_missing_keys) *has_missing_keys = (seen_keys != kAllKnownKeysMask);
     if (report) {

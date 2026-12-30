@@ -6,9 +6,9 @@ Reduce both visual eye strain and highway hypnosis on long motorway hauls by com
 
 1. **Near-hood flicker cutout + rhythmic cruise spacing** on monotonous straights.
 2. **Monotony-triggered runway "rabbit" pulse / gentle color wave** after sustained straight cruise.
-3. **Lane-drift wake-up flash (visual rumble strip)** when drifting off lane center at highway speed without a turn signal.
+3. **Directional lane-drift glow** when drifting off lane center at highway speed without a turn signal.
 
-This plan is standalone and requires no audio capture or new `.scs` assets; it operates purely on existing route geometry, SCS telemetry, and the existing 4-band arrow renderer.
+This plan uses existing route geometry and SCS telemetry. The directional alert adds feathered amber glow models to the `.scs` package and renders them alongside the four-band arrows.
 
 ## Available Signals & Constraints
 
@@ -26,15 +26,15 @@ This plan is standalone and requires no audio capture or new `.scs` assets; it o
    - **Feature 2 — Monotony detector + runway "rabbit" pulse:**
      - Track `monotony_seconds`: increments while speed `>= 16.7 m/s` (`60 km/h`), `|steering| < 0.05`, route ahead is predominantly `blue` cruise, and no lane change is active; decays quickly when turning, braking, or maneuvering.
      - Once `monotony_seconds >= monotony_trigger_s` (default `120 s`), periodically launch a bright chasing pulse (e.g., a 3-arrow packet advancing forward from `near_cutout_m` to horizon at ~`110 m/s` every `2.0 s`, switching those arrows to `green` or alternating `green`/`yellow` accent, with optional subtle `+0.06 m` lift) so the eye has a calm, non-hypnotic forward cue.
-   - **Feature 3 — Lane-drift wake-up flash (visual rumble strip):**
+   - **Feature 3 — Directional lane-drift glow:**
      - Compute signed lateral displacement of `truck->position` from the nearest point on `smoothed` (positive right, negative left).
      - Trigger drift alert when speed `>= 16.7 m/s` (`60 km/h`), `|lateral_offset_m| >= drift_threshold_m` (default `0.75 m`), no matching turn signal is active (`!blinker_left && !blinker_right`), and not inside a `LaneChange` span, sustained for `>= 0.4 s` (debounce brief bumps).
-     - While active, override the nearest `35 m` of trace arrows (including restoring the near-hood cutout zone so it's impossible to miss) to pulse at ~`6 Hz` between `yellow` and `red` until `|lateral_offset_m|` returns below `0.45 m` (hysteresis).
+     - While active, restore the nearest `35 m` of arrows at full density. A soft amber overlay sweeps from the drifted side toward the center of the driving trace every `1.0 s`, independently of the navigation colors. Fade over the farthest third of the alert range and release over `0.25 s` when `|lateral_offset_m|` returns below `0.45 m` (hysteresis).
    - Add unit tests in `tests/anti_fatigue_tests.cpp` registered with `ctest`:
      - Near-hood cutout hides `< 12 m` at 80 km/h and preserves all segments at 30 km/h.
      - Rhythmic cruise cadence keeps curves (`yellow`/`red`) and lane-change spans intact while grouping `blue` cruise pieces.
      - Monotony timer triggers only after sustained straight cruise and resets on steering/curve input; rabbit pulse advances monotonically with time.
-     - Lane-drift alert fires when drifting > 0.75 m without blinkers, is suppressed when blinkers are on or during a `LaneChange`, and clears with hysteresis when re-centered.
+     - Lane-drift alert fires when drifting > 0.75 m without blinkers, sweeps inward from the correct side, preserves navigation colors, is suppressed when blinkers are on or during a `LaneChange`, and fades with hysteresis when re-centered.
 
 2. **Plugin & config integration**
    - [plugin.cpp](src/plugin/plugin.cpp):
@@ -45,7 +45,7 @@ This plan is standalone and requires no audio capture or new `.scs` assets; it o
      - `near_cutout_m = 12.0`
      - `monotony_trigger_s = 120.0`
      - `drift_threshold_m = 0.75`
-     - Independent switches `near_cutout`, `cruise_cadence`, `monotony_pulse` and `lane_drift_alert` plus cadence counts, speed thresholds, pulse speed/period, and drift clear/debounce/range/frequency controls.
+     - Independent switches `near_cutout`, `cruise_cadence`, `monotony_pulse` and `lane_drift_alert` plus cadence counts, speed thresholds, pulse speed/period, and drift clear/debounce/`drift_glow_distance_m`/`drift_glow_period_s` controls.
 
 3. **Build & verification**
    - Build all targets and run `ctest` (`route_trace`, `anti_fatigue_tests`, `hud_core_tests`, `hud_dx11_tests`).
@@ -53,7 +53,7 @@ This plan is standalone and requires no audio capture or new `.scs` assets; it o
      - City driving (< 50 km/h): trace starts right ahead of truck with full density.
      - Motorway cruise (80–90 km/h): first 12 m cleared, grouped cruise cadence, curves stay solid.
      - After 2 minutes of straight motorway cruise: smooth runway rabbit pulse activates and cleanly stops when approaching an exit or sharp bend.
-     - Intentional slow drift toward shoulder without blinker: nearest 35 m flashes yellow/red; repeating with blinker on triggers no false alarm.
+     - Intentional slow drift toward either shoulder without blinker: amber glow flows from that side toward the nearest 35 m of trace; repeating with blinker on triggers no false alarm.
 
 ---
 

@@ -20,10 +20,10 @@ ETS2_GPS_HUD/
 ├── src/
 │   ├── route/                  # Route matching, predictive lane changes, lateral shift correction, 3D ribbon sampling
 │   │   ├── audio_wave.*        # Bass detection and time-delayed glow wave along the trace
-│   │   └── anti_fatigue.*      # World-anchored cruise cadence, monotony pulse and lane-drift alert
+│   │   └── anti_fatigue.*      # World-anchored cruise cadence, monotony pulse and directional drift glow
 │   ├── plugin/                 # Active: ets2_satnav.dll SCS plugin lifecycle, Prism3D trace hook & HUD opt-in
 │   │   ├── audio_capture.*     # WASAPI external-process loopback, worker and atomic kick handoff
-│   │   ├── world_lines.cpp     # Adapted native renderer with packaged arrow length and luminance tiers
+│   │   ├── world_lines.cpp     # Native renderer with arrow length, luminance and directional glow models
 │   │   └── satnav_world_lines.hpp # Preset selection interface
 │   └── hud/                    # Active (opted in): aircraft-racing windscreen HUD module
 │       ├── hud_types.hpp       # TelemetrySnapshot, CameraSnapshot, WindscreenMount, HudPalette, math types
@@ -48,7 +48,7 @@ ETS2_GPS_HUD/
 │   ├── build_hud.ps1           # Dedicated build & test script for standby HUD module
 │   ├── package.ps1             # Assemble portable release ZIP and documentation
 │   ├── install.ps1             # ETS2 plugin + map cache + .scs installer
-│   ├── make_assets.py          # SatNav ribbon .scs generator
+│   ├── make_assets.py          # SatNav arrows and feathered emissive drift-glow .scs generator
 │   ├── MapPrep/                # C# (.NET 10) TruckLib map geometry exporter (road/prefab lane metadata)
 │   └── hud_preview/            # Standalone Win32 + DX11 desktop HUD previewer (hud_preview.exe)
 ├── third_party/

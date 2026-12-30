@@ -59,8 +59,8 @@ struct AntiFatigueConfig {
     float drift_threshold_m = 0.75f;
     float drift_clear_m = 0.45f;
     float drift_debounce_s = 0.4f;
-    float drift_flash_distance_m = 35.0f;
-    float drift_flash_hz = 6.0f;
+    float drift_glow_distance_m = 35.0f;
+    float drift_glow_period_s = 1.0f;
 };
 
 struct DrivingLine {
@@ -96,6 +96,8 @@ struct Segment {
     float center_distance_m = 0.0f; // Arc distance from the start of the forward trace.
     bool lane_change = false;
     float extra_lift_m = 0.0f;
+    float drift_glow_offset_m = 0.0f; // Positive to the right of the segment.
+    float drift_glow_intensity = 0.0f;
 };
 
 // Spatially smooths raw map polylines, damps frame-to-frame placement jitter,

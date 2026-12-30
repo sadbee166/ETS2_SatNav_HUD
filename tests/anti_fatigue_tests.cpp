@@ -148,19 +148,74 @@ int main() {
     require(!visible_at(segments, 0.5f), "the cutout stays in effect during drift debounce");
     segments = straight();
     controller.process(segments, input, config, 0, 1.0f);
-    require(segments.front().center_distance_m == 0.5f && segments.front().band == SegmentBand::yellow &&
+    require(segments.front().center_distance_m == 0.5f && segments.front().band == SegmentBand::blue &&
             visible_at(segments, 34.5f) && !visible_at(segments, 38.5f),
-            "sustained drift restores nearby arrows at full density and flashes only the near trace");
-    input.dt_seconds = 0.1f;
+            "sustained drift restores nearby arrows at full density and preserves their navigation colors");
+    const float start_offset = segments.front().drift_glow_offset_m;
+    require(start_offset > 1.0f, "right drift launches the glow on the right of the trace");
+    input.dt_seconds = 0.3f;
     input.lateral_offset_m = 0.6f;
     segments = straight();
+    segments[1].band = SegmentBand::red;
     controller.process(segments, input, config, 0, 1.0f);
-    require(segments.front().band == SegmentBand::red, "the alert flashes red and persists inside the hysteresis band");
+    require(segments.front().drift_glow_offset_m > 0.0f &&
+            segments.front().drift_glow_offset_m < start_offset &&
+            segments.front().drift_glow_intensity > 0.5f,
+            "a visible glow flows toward the center and persists inside the hysteresis band");
+    require(segments[1].band == SegmentBand::red && segments[1].drift_glow_intensity > 0.5f,
+            "the separate glow preserves the braking color");
+    require(segments[34].drift_glow_intensity < segments.front().drift_glow_intensity &&
+            segments.back().drift_glow_intensity == 0.0f,
+            "the glow feathers out toward the end of the alert range");
+    const float mid_offset = segments.front().drift_glow_offset_m;
+    input.dt_seconds = 0.3f;
+    segments = straight();
+    controller.process(segments, input, config, 0, 1.0f);
+    require(segments.front().drift_glow_offset_m < mid_offset && segments.front().drift_glow_intensity > 0.5f,
+            "the inward glow moves continuously across successive frames");
     input.lateral_offset_m = 0.4f;
+    input.dt_seconds = 0.1f;
+    segments = straight();
+    controller.process(segments, input, config, 0, 1.0f);
+    require(segments.front().drift_glow_intensity > 0.0f && segments.front().drift_glow_intensity < 1.0f,
+            "the glow fades out upon recentering");
+    input.dt_seconds = 0.3f;
     segments = straight();
     controller.process(segments, input, config, 0, 1.0f);
     require(!visible_at(segments, 0.5f), "the alert clears once centered below 0.45 m");
+    require(segments.front().drift_glow_intensity == 0.0f, "release leaves no glow on the trace");
     input.lateral_offset_m = -0.9f;
+    input.dt_seconds = 1.0f;
+    segments = straight();
+    controller.process(segments, input, config, 0, 1.0f);
+    require(segments.front().drift_glow_offset_m < -1.0f, "left drift launches on the left of the trace");
+    input.dt_seconds = 0.3f;
+    segments = straight();
+    controller.process(segments, input, config, 0, 1.0f);
+    require(segments.front().drift_glow_offset_m > -1.2f && segments.front().drift_glow_offset_m < 0.0f &&
+            segments.front().drift_glow_intensity > 0.5f, "left-side glow flows right toward the center");
+    input.dt_seconds = 0.4f;
+    segments = straight();
+    controller.process(segments, input, config, 0, 1.0f);
+    require(segments.front().drift_glow_offset_m > -0.4f, "the glow reaches the trace late in its sweep");
+    segments = straight();
+    controller.process(segments, input, config, 0, 1.0f);
+    require(segments.front().drift_glow_offset_m < -1.0f && segments.front().drift_glow_intensity < 0.6f,
+            "the next glow begins softly from the same side without a visible jump");
+    const float early_intensity = segments.front().drift_glow_intensity;
+    input.lateral_offset_m = -0.4f;
+    input.dt_seconds = 0.05f;
+    segments = straight();
+    controller.process(segments, input, config, 0, 1.0f);
+    require(segments.front().drift_glow_intensity < early_intensity, "release during the initial fade cannot brighten the glow");
+    input.lateral_offset_m = -0.9f;
+    input.dt_seconds = 1.0f;
+    segments = straight();
+    controller.process(segments, input, config, 0, 1.0f);
+    input.dt_seconds = 0.3f;
+    segments = straight();
+    controller.process(segments, input, config, 0, 1.0f);
+    require(segments.front().drift_glow_intensity > 0.5f, "a new sustained drift launches another sweep");
     input.dt_seconds = 1.0f;
     for (int i = 0; i < 3; ++i) {
         input.blinker_left = i == 0;
@@ -169,6 +224,7 @@ int main() {
         segments = straight();
         controller.process(segments, input, config, 0, 1.0f);
         require(!visible_at(segments, 0.5f), "either signal or a planned lane change suppresses drift warnings");
+        require(segments.front().drift_glow_intensity == 0.0f, "suppression immediately removes the glow");
     }
     input.has_active_lane_change = false;
     input.dt_seconds = 1.0f;

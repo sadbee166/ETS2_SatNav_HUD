@@ -377,7 +377,7 @@ void update_trace() {
     anti_fatigue.process(segments, fatigue_input, line.anti_fatigue,
                          ribbon_smoother.first_piece_index(), line.arrow_interval_m);
     std::vector<rto::world::TracePiece> pieces;
-    pieces.reserve(segments.size());
+    pieces.reserve(segments.size() * 2);
     // The cached lane height includes road banking. Leave a small clearance
     // for the physical road model and the strip's flat cross-section.
     constexpr float road_offset = 0.12f;
@@ -389,6 +389,20 @@ void update_trace() {
         const auto wave = line.audio_reactive ? trace_wave.sample(segment.center_distance_m, line.audio_wave_speed_mps,
                                                                   line.audio_intensity)
                                              : satnav::WaveSample{};
+        const int drift_level = static_cast<int>(std::lround(segment.drift_glow_intensity * rto::world::drift_glow_levels));
+        if (drift_level > 0) {
+            const float dx = b.x - a.x, dz = b.z - a.z;
+            const float horizontal = std::hypot(dx, dz);
+            if (horizontal > 0.0f) {
+                // Positive offsets point right in the segment's travel frame.
+                const float offset_x = -dz / horizontal * segment.drift_glow_offset_m;
+                const float offset_z = dx / horizontal * segment.drift_glow_offset_m;
+                constexpr float glow_lift = road_offset - 0.02f;
+                pieces.push_back({rto::world::piece_transform(a.x + offset_x, a.y + glow_lift, a.z + offset_z,
+                                                             b.x + offset_x, b.y + glow_lift, b.z + offset_z),
+                                  rto::Band::green, 0, drift_level});
+            }
+        }
         const float lift = road_offset + std::max(segment.extra_lift_m, 0.07f * wave.intensity);
         pieces.push_back({rto::world::piece_transform(a.x, a.y + lift, a.z,
                                                      b.x, b.y + lift, b.z),
