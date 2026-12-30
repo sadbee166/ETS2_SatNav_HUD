@@ -20,6 +20,7 @@
 #include "plugin/log.hpp"
 #include "audio_capture.hpp"
 #include "satnav_world_lines.hpp"
+#include "route/anti_fatigue.hpp"
 #include "route/audio_wave.hpp"
 #include "route/route.hpp"
 #include "hud/hud_config.hpp"
@@ -96,6 +97,19 @@ ULONGLONG last_route_update = 0, last_path_update = 0, last_diagnostic = 0;
 
 satnav::AudioCapture audio_capture;
 satnav::TraceWave trace_wave;
+satnav::AntiFatigueController anti_fatigue;
+#ifndef SATNAV_ENABLE_HUD
+float steering = 0.0f, brake = 0.0f;
+bool blinker_left = false, blinker_right = false;
+
+SCSAPI_VOID fatigue_float_callback(scs_string_t, scs_u32_t, const scs_value_t* value, scs_context_t context) {
+    *static_cast<float*>(context) = value ? value->value_float.value : 0.0f;
+}
+
+SCSAPI_VOID fatigue_bool_callback(scs_string_t, scs_u32_t, const scs_value_t* value, scs_context_t context) {
+    *static_cast<bool*>(context) = value && value->value_bool.value;
+}
+#endif
 hud::HudConfig hud_config;
 std::filesystem::path hud_config_path;
 std::filesystem::file_time_type hud_config_mtime{};
@@ -293,6 +307,7 @@ void update_trace() {
         previous_path.clear();
         ribbon_smoother.reset();
         trace_wave.reset();
+        anti_fatigue.reset();
         audio_capture.consume_peak();
         last_path_update = 0;
         rto::world::publish({});
@@ -333,7 +348,34 @@ void update_trace() {
     previous_path = std::move(path);
     if (!render_ready) return;
     const auto smoothed = ribbon_smoother.update(previous_path, dt, line.arrow_interval_m);
-    const auto segments = satnav::ribbon_segments(smoothed, ribbon_smoother.phase(), changes, line);
+    auto segments = satnav::ribbon_segments(smoothed, ribbon_smoother.phase(), changes, line);
+    satnav::AntiFatigueInput fatigue_input;
+    fatigue_input.dt_seconds = dt;
+    fatigue_input.speed_mps = truck_speed;
+    fatigue_input.lateral_offset_m = satnav::signed_lateral_offset(truck->position, smoothed);
+    fatigue_input.has_active_lane_change = !segments.empty() && segments.front().lane_change;
+    const auto blue_count = std::count_if(segments.begin(), segments.end(), [](const auto& s) {
+        return s.band == satnav::SegmentBand::blue && !s.lane_change;
+    });
+    fatigue_input.all_straight_cruise = !segments.empty() &&
+        static_cast<std::size_t>(blue_count) * 5 >= segments.size() * 4 &&
+        std::none_of(segments.begin(), segments.end(), [](const auto& s) {
+            return s.lane_change || s.band == satnav::SegmentBand::yellow || s.band == satnav::SegmentBand::red;
+        });
+#ifdef SATNAV_ENABLE_HUD
+    const auto telemetry = hud_collector.snapshot();
+    fatigue_input.steering = telemetry.steering;
+    fatigue_input.blinker_left = telemetry.blinker_left_enabled;
+    fatigue_input.blinker_right = telemetry.blinker_right_enabled;
+    fatigue_input.braking = telemetry.brake > 0.05f;
+#else
+    fatigue_input.steering = steering;
+    fatigue_input.blinker_left = blinker_left;
+    fatigue_input.blinker_right = blinker_right;
+    fatigue_input.braking = brake > 0.05f;
+#endif
+    anti_fatigue.process(segments, fatigue_input, line.anti_fatigue,
+                         ribbon_smoother.first_piece_index(), line.arrow_interval_m);
     std::vector<rto::world::TracePiece> pieces;
     pieces.reserve(segments.size());
     // The cached lane height includes road banking. Leave a small clearance
@@ -347,7 +389,7 @@ void update_trace() {
         const auto wave = line.audio_reactive ? trace_wave.sample(segment.center_distance_m, line.audio_wave_speed_mps,
                                                                   line.audio_intensity)
                                              : satnav::WaveSample{};
-        const float lift = road_offset + 0.07f * wave.intensity;
+        const float lift = road_offset + std::max(segment.extra_lift_m, 0.07f * wave.intensity);
         pieces.push_back({rto::world::piece_transform(a.x, a.y + lift, a.z,
                                                      b.x, b.y + lift, b.z),
                           to_world_band(segment.band), wave.glow_tier});
@@ -374,6 +416,11 @@ SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_conte
         previous_path.clear();
         ribbon_smoother.reset();
         trace_wave.reset();
+        anti_fatigue.reset();
+#ifndef SATNAV_ENABLE_HUD
+        steering = brake = 0.0f;
+        blinker_left = blinker_right = false;
+#endif
         audio_capture.consume_peak();
         last_path_update = 0;
         rto::world::release_models();
@@ -436,6 +483,23 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
         rto::log::error("Could not register driving or navigation telemetry", true);
         return SCS_RESULT_generic_error;
     }
+#ifndef SATNAV_ENABLE_HUD
+    if (api->register_for_channel(SCS_TELEMETRY_TRUCK_CHANNEL_effective_steering, SCS_U32_NIL,
+                                  SCS_VALUE_TYPE_float, SCS_TELEMETRY_CHANNEL_FLAG_each_frame,
+                                  fatigue_float_callback, &steering) != SCS_RESULT_ok ||
+        api->register_for_channel(SCS_TELEMETRY_TRUCK_CHANNEL_effective_brake, SCS_U32_NIL,
+                                  SCS_VALUE_TYPE_float, SCS_TELEMETRY_CHANNEL_FLAG_each_frame,
+                                  fatigue_float_callback, &brake) != SCS_RESULT_ok ||
+        api->register_for_channel(SCS_TELEMETRY_TRUCK_CHANNEL_lblinker, SCS_U32_NIL,
+                                  SCS_VALUE_TYPE_bool, SCS_TELEMETRY_CHANNEL_FLAG_each_frame,
+                                  fatigue_bool_callback, &blinker_left) != SCS_RESULT_ok ||
+        api->register_for_channel(SCS_TELEMETRY_TRUCK_CHANNEL_rblinker, SCS_U32_NIL,
+                                  SCS_VALUE_TYPE_bool, SCS_TELEMETRY_CHANNEL_FLAG_each_frame,
+                                  fatigue_bool_callback, &blinker_right) != SCS_RESULT_ok) {
+        rto::log::error("Could not register anti-fatigue telemetry", true);
+        return SCS_RESULT_generic_error;
+    }
+#endif
     rto::engine::Functions functions;
     const auto resolution = rto::engine::resolve(&functions);
     rto::log::info(resolution.report, true);
@@ -481,6 +545,7 @@ SCSAPI_VOID scs_telemetry_shutdown() {
     driving = false;
     audio_capture.stop();
     trace_wave.reset();
+    anti_fatigue.reset();
 #ifdef SATNAV_ENABLE_HUD
     flush_hud_config();
     windscreen_hud.shutdown();

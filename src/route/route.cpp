@@ -717,6 +717,7 @@ std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> rout
 void RibbonSmoother::reset() {
     smoothed_.clear();
     phase_ = 0.0f;
+    first_piece_index_ = 0;
 }
 
 std::vector<Point> RibbonSmoother::update(std::span<const Point> raw_path, float dt_seconds, float interval) {
@@ -758,11 +759,14 @@ std::vector<Point> RibbonSmoother::update(std::span<const Point> raw_path, float
     if (!continuous) {
         smoothed_ = target;
         phase_ = 0.0f;
+        first_piece_index_ = 0;
         return smoothed_;
     }
 
     // World-anchor the arrow phase so chevrons stay glued to the road surface.
-    phase_ = std::fmod(phase_ - front.along, interval);
+    const float shifted_phase = phase_ - front.along;
+    first_piece_index_ -= static_cast<std::int64_t>(std::floor(shifted_phase / interval));
+    phase_ = std::fmod(shifted_phase, interval);
     if (phase_ < 0.0f) phase_ += interval;
 
     const float alpha_xz = dt > 0.0f ? 1.0f - std::exp(-dt / 0.10f) : 1.0f;
@@ -813,6 +817,8 @@ std::vector<Segment> ribbon_segments(std::span<const Point> path, float phase, s
         const float end = project_onto_prefix(change.end, path, total).along;
         for (std::size_t i = 0; i < segments.size(); ++i) {
             const float station = start_offset + static_cast<float>(i) * interval;
+            if (station + model_length >= start && station <= end)
+                segments[i].lane_change = true;
             if (station >= start - 20.0f && station <= end && segments[i].band == SegmentBand::blue)
                 segments[i].band = SegmentBand::green;
         }

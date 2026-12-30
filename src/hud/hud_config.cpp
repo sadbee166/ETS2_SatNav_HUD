@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <locale>
 #include <numbers>
 #include <sstream>
@@ -17,6 +18,51 @@ namespace hud {
 namespace {
 
 constexpr float kDegToRad = std::numbers::pi_v<float> / 180.0f;
+
+using satnav::AntiFatigueConfig;
+struct AntiFatigueToggle {
+    const char* key;
+    bool AntiFatigueConfig::*value;
+    const char* comment;
+};
+constexpr AntiFatigueToggle fatigue_toggles[] = {
+    {"anti_fatigue", &AntiFatigueConfig::enabled, "Anti-fatigue master switch (1 = on, 0 = off)."},
+    {"near_cutout", &AntiFatigueConfig::near_cutout, "Hide near-hood cruise arrows at highway speed."},
+    {"cruise_cadence", &AntiFatigueConfig::cruise_cadence, "Group straight cruise arrows into a repeating pattern."},
+    {"monotony_pulse", &AntiFatigueConfig::monotony_pulse, "Runway pulse after sustained straight cruise."},
+    {"lane_drift_alert", &AntiFatigueConfig::lane_drift_alert, "Flash nearby arrows during unsignaled lane drift."},
+};
+
+struct AntiFatigueNumber {
+    const char* key;
+    float AntiFatigueConfig::*value;
+    float minimum;
+    const char* comment;
+};
+constexpr AntiFatigueNumber fatigue_numbers[] = {
+    {"near_cutout_m", &AntiFatigueConfig::near_cutout_m, 0.0f, "Near-hood cutout distance in meters."},
+    {"spacing_speed_mps", &AntiFatigueConfig::spacing_speed_mps, 0.001f, "Speed above which cutout and cadence apply (m/s)."},
+    {"cruise_speed_mps", &AntiFatigueConfig::cruise_speed_mps, 0.001f, "Minimum pulse and drift alert speed (m/s)."},
+    {"monotony_trigger_s", &AntiFatigueConfig::monotony_trigger_s, 0.001f, "Continuous straight cruise required, in seconds."},
+    {"pulse_speed_mps", &AntiFatigueConfig::pulse_speed_mps, 0.001f, "Forward runway pulse speed (m/s)."},
+    {"pulse_period_s", &AntiFatigueConfig::pulse_period_s, 0.001f, "Seconds between runway pulse launches."},
+    {"drift_threshold_m", &AntiFatigueConfig::drift_threshold_m, 0.001f, "Lateral displacement that triggers a drift alert (m)."},
+    {"drift_clear_m", &AntiFatigueConfig::drift_clear_m, 0.001f, "Lateral displacement below which an alert clears (m)."},
+    {"drift_debounce_s", &AntiFatigueConfig::drift_debounce_s, 0.0f, "Seconds of continuous drift before alerting."},
+    {"drift_flash_distance_m", &AntiFatigueConfig::drift_flash_distance_m, 0.001f, "Distance ahead covered by the drift flash (m)."},
+    {"drift_flash_hz", &AntiFatigueConfig::drift_flash_hz, 0.001f, "Yellow/red cycles per second during a drift alert."},
+};
+
+struct AntiFatigueCount {
+    const char* key;
+    int AntiFatigueConfig::*value;
+    const char* comment;
+};
+constexpr AntiFatigueCount fatigue_counts[] = {
+    {"cadence_draw", &AntiFatigueConfig::cadence_draw, "Number of consecutive arrows drawn per group [1 .. 100]."},
+    {"cadence_skip", &AntiFatigueConfig::cadence_skip, "Number of consecutive arrows skipped per group [1 .. 100]."},
+};
+constexpr std::size_t fatigue_key_count = std::size(fatigue_toggles) + std::size(fatigue_numbers) + std::size(fatigue_counts);
 
 std::string_view trim_view(std::string_view s) {
     const auto is_space = [](unsigned char c) { return std::isspace(c) != 0; };
@@ -213,6 +259,14 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "audio_pulse_duration_s = " << clamped.driving_line.audio_pulse_duration_s << "\n"
         << "; 相对于行驶中卡车的光波前进速度，单位为米/秒。\n"
         << "audio_wave_speed_mps = " << clamped.driving_line.audio_wave_speed_mps << "\n";
+    const auto& fatigue = clamped.driving_line.anti_fatigue;
+    oss << "\n; Anti-fatigue driving trace\n";
+    for (const auto& setting : fatigue_toggles)
+        oss << "; " << setting.comment << "\n" << setting.key << " = " << (fatigue.*setting.value ? 1 : 0) << "\n";
+    for (const auto& setting : fatigue_numbers)
+        oss << "; " << setting.comment << "\n" << setting.key << " = " << fatigue.*setting.value << "\n";
+    for (const auto& setting : fatigue_counts)
+        oss << "; " << setting.comment << "\n" << setting.key << " = " << fatigue.*setting.value << "\n";
     return oss.str();
 }
 
@@ -221,7 +275,7 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     std::ostringstream problems;
     std::string section;
 
-    constexpr std::uint64_t kAllKnownKeysMask = (1ull << 33) - 1ull;
+    constexpr std::uint64_t kAllKnownKeysMask = (1ull << (33 + fatigue_key_count)) - 1ull;
     constexpr std::uint64_t kNewAudioKeysMask = (1ull << 30) | (1ull << 31) | (1ull << 32);
     std::uint64_t seen_keys = 0;
 
@@ -257,6 +311,49 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
         const std::string key = to_lower(trim_view(line.substr(0, eq)));
         const std::string val = to_lower(trim_view(line.substr(eq + 1)));
         const std::string id = section.empty() ? key : (section + "." + key);
+
+        if (section == "driving_line") {
+            auto& fatigue = cfg.driving_line.anti_fatigue;
+            std::uint64_t bit = 1ull << 33;
+            bool found = false;
+            bool valid = false;
+            for (const auto& setting : fatigue_toggles) {
+                if (key == setting.key) {
+                    found = true;
+                    valid = parse_bool_strict(val, fatigue.*setting.value);
+                    seen_keys |= bit;
+                    break;
+                }
+                bit <<= 1;
+            }
+            if (!found) for (const auto& setting : fatigue_numbers) {
+                if (key == setting.key) {
+                    float value;
+                    found = true;
+                    valid = parse_float_strict(val, value) && std::isfinite(value) && value >= setting.minimum;
+                    if (valid) fatigue.*setting.value = value;
+                    seen_keys |= bit;
+                    break;
+                }
+                bit <<= 1;
+            }
+            if (!found) for (const auto& setting : fatigue_counts) {
+                if (key == setting.key) {
+                    int value = 0;
+                    const auto result = std::from_chars(val.data(), val.data() + val.size(), value);
+                    found = true;
+                    valid = result.ec == std::errc{} && result.ptr == val.data() + val.size() && value >= 1 && value <= 100;
+                    if (valid) fatigue.*setting.value = value;
+                    seen_keys |= bit;
+                    break;
+                }
+                bit <<= 1;
+            }
+            if (found) {
+                if (!valid) problems << " invalid anti-fatigue setting '" << id << "': '" << val << "';";
+                continue;
+            }
+        }
 
         if (id == "driving_line.lead_distance_m" || id == "driving_line.lane_change_distance_m") {
             const bool lead = id == "driving_line.lead_distance_m";

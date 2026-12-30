@@ -174,6 +174,8 @@ bool ScsTelemetryCollector::register_channels(const scs_telemetry_init_params_v1
     reg_bool(SCS_TELEMETRY_TRUCK_CHANNEL_motor_brake, &state_.motor_brake);
     reg_bool(SCS_TELEMETRY_TRUCK_CHANNEL_light_lblinker, &state_.blinker_left);
     reg_bool(SCS_TELEMETRY_TRUCK_CHANNEL_light_rblinker, &state_.blinker_right);
+    reg_bool(SCS_TELEMETRY_TRUCK_CHANNEL_lblinker, &state_.blinker_left_enabled);
+    reg_bool(SCS_TELEMETRY_TRUCK_CHANNEL_rblinker, &state_.blinker_right_enabled);
     reg_bool(SCS_TELEMETRY_TRUCK_CHANNEL_light_high_beam, &state_.high_beam);
     reg_bool(SCS_TELEMETRY_TRUCK_CHANNEL_brake_air_pressure_warning, &state_.air_pressure_warning);
     reg_bool(SCS_TELEMETRY_TRUCK_CHANNEL_fuel_warning, &state_.fuel_warning);

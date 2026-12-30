@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-add_library(satnav_core STATIC src/route/route.cpp src/route/audio_wave.cpp)
+add_library(satnav_core STATIC src/route/route.cpp src/route/audio_wave.cpp src/route/anti_fatigue.cpp)
 target_include_directories(satnav_core PUBLIC src)
 
 enable_testing()
@@ -16,6 +16,10 @@ add_test(NAME route_trace COMMAND satnav_tests)
 add_executable(audio_wave_tests tests/audio_wave_tests.cpp)
 target_link_libraries(audio_wave_tests PRIVATE satnav_core)
 add_test(NAME audio_wave_tests COMMAND audio_wave_tests)
+
+add_executable(anti_fatigue_tests tests/anti_fatigue_tests.cpp)
+target_link_libraries(anti_fatigue_tests PRIVATE satnav_core)
+add_test(NAME anti_fatigue_tests COMMAND anti_fatigue_tests)
 
 option(SATNAV_BUILD_PLUGIN "Build the Windows game plugin" ON)
 if(WIN32 AND SATNAV_BUILD_PLUGIN)

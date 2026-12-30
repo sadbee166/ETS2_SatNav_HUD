@@ -90,6 +90,8 @@ struct TelemetrySnapshot {
     bool motor_brake = false;
     bool blinker_left = false;
     bool blinker_right = false;
+    bool blinker_left_enabled = false;  // Logical switch, including the dark part of a blink.
+    bool blinker_right_enabled = false;
     bool high_beam = false;
     bool air_pressure_warning = false;
     bool fuel_warning = false;

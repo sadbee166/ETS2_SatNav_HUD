@@ -14,11 +14,13 @@ ETS2_GPS_HUD/
 ├── ROUTE_GEOMETRY_PLAN.md      # Roundabout trace correction and lane-change regression plan
 ├── HUD_PLAN.md                 # Objective 2 plan (aircraft-inspired racing windscreen HUD, opted in)
 ├── AUDIO_REACTIVE_TRACE_PLAN.md # Windows audio-reactive bass glow / kick wave plan (process-exclude loopback)
+├── ANTI_FATIGUE_TRACE_PLAN.md  # Anti-fatigue trace plan (near-hood cutout, monotony pulse, lane-drift alert)
 ├── ETS2LA_REFERENCE.md         # Notes on ETS2LA SDK shared memory and reference sources
 ├── REPO_STRUCTURE.md           # This file
 ├── src/
 │   ├── route/                  # Route matching, predictive lane changes, lateral shift correction, 3D ribbon sampling
-│   │   └── audio_wave.*        # Bass detection and time-delayed glow wave along the trace
+│   │   ├── audio_wave.*        # Bass detection and time-delayed glow wave along the trace
+│   │   └── anti_fatigue.*      # World-anchored cruise cadence, monotony pulse and lane-drift alert
 │   ├── plugin/                 # Active: ets2_satnav.dll SCS plugin lifecycle, Prism3D trace hook & HUD opt-in
 │   │   ├── audio_capture.*     # WASAPI external-process loopback, worker and atomic kick handoff
 │   │   ├── world_lines.cpp     # Adapted native renderer with packaged arrow length and luminance tiers
@@ -37,6 +39,7 @@ ETS2_GPS_HUD/
 │   ├── map_prep_alignment.py   # Check one-way and 2+1 road alignment in an exported Europe cache
 │   ├── route_tests.cpp         # Active SatNav route tests (ctest: route_trace)
 │   ├── audio_wave_tests.cpp    # Bass detector and trace-wave propagation (ctest: audio_wave_tests)
+│   ├── anti_fatigue_tests.cpp  # Cruise spacing, monotony timing and drift alerts (ctest: anti_fatigue_tests)
 │   ├── hud_tests.cpp           # HUD core/math unit tests (ctest: hud_core_tests, requires SATNAV_BUILD_HUD=ON)
 │   └── hud_dx11_tests.cpp      # WARP DX11 dual-RTV / HDR10 renderer tests (ctest: hud_dx11_tests)
 ├── tools/

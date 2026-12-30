@@ -23,7 +23,7 @@ struct HudConfig {
     float yaw_deg = 0.0f;
     float opacity = 0.92f;
     HudPalette palette{};
-    satnav::DrivingLine driving_line; // Geometry and audio-reactive trace settings.
+    satnav::DrivingLine driving_line; // Geometry, audio-reactive and anti-fatigue trace settings.
 
     WindscreenMount to_mount() const;
 };

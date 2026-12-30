@@ -42,6 +42,27 @@ private:
 };
 
 // Reconstruct the forward, ordered portion of the SatNav route in world meters.
+struct AntiFatigueConfig {
+    bool enabled = true;
+    bool near_cutout = true;
+    float near_cutout_m = 12.0f;
+    float spacing_speed_mps = 14.0f;
+    bool cruise_cadence = true;
+    int cadence_draw = 3;
+    int cadence_skip = 2;
+    bool monotony_pulse = true;
+    float cruise_speed_mps = 16.7f;
+    float monotony_trigger_s = 120.0f;
+    float pulse_speed_mps = 110.0f;
+    float pulse_period_s = 2.0f;
+    bool lane_drift_alert = true;
+    float drift_threshold_m = 0.75f;
+    float drift_clear_m = 0.45f;
+    float drift_debounce_s = 0.4f;
+    float drift_flash_distance_m = 35.0f;
+    float drift_flash_hz = 6.0f;
+};
+
 struct DrivingLine {
     float lead_distance_m = 200.0f;
     float lane_change_distance_m = 100.0f;
@@ -53,6 +74,7 @@ struct DrivingLine {
     float audio_intensity = 1.0f;
     float audio_pulse_duration_s = 0.35f;
     float audio_wave_speed_mps = 32.0f;
+    AntiFatigueConfig anti_fatigue;
 };
 
 struct LaneChange { Point start, end; };
@@ -72,6 +94,8 @@ struct Segment {
     Point start, end;
     SegmentBand band = SegmentBand::blue;
     float center_distance_m = 0.0f; // Arc distance from the start of the forward trace.
+    bool lane_change = false;
+    float extra_lift_m = 0.0f;
 };
 
 // Spatially smooths raw map polylines, damps frame-to-frame placement jitter,
@@ -81,11 +105,14 @@ public:
     void reset();
     std::vector<Point> update(std::span<const Point> raw_path, float dt_seconds, float interval = 1.0f);
     float phase() const { return phase_; }
+    // Index of the first visible piece on the same world-anchored grid as phase().
+    std::int64_t first_piece_index() const { return first_piece_index_; }
 
 private:
     std::vector<Point> smoothed_;
     float phase_ = 0.0f;
     float interval_ = 1.0f;
+    std::int64_t first_piece_index_ = 0;
 };
 
 // Each model contains one arrow occupying approximately 90% of its length.
