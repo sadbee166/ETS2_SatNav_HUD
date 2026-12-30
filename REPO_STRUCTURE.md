@@ -8,6 +8,7 @@ ETS2_GPS_HUD/
 ├── Deploy-Full.cmd             # Deployment with a fresh map export
 ├── CMakeLists.txt              # Root build: satnav_core, ets2_satnav, hud_core/hud_dx11/hud_preview (SATNAV_BUILD_HUD=ON)
 ├── PLAN.md                     # Main Objective 1 plan (in-world SatNav driving trace)
+├── ROUTE_GEOMETRY_PLAN.md      # Roundabout trace correction and lane-change regression plan
 ├── HUD_PLAN.md                 # Objective 2 plan (aircraft-inspired racing windscreen HUD, opted in)
 ├── ETS2LA_REFERENCE.md         # Notes on ETS2LA SDK shared memory and reference sources
 ├── REPO_STRUCTURE.md           # This file
