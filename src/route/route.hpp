@@ -64,6 +64,10 @@ constexpr bool has_cruise_mode(CruiseTransformMode modes, CruiseTransformMode mo
 struct CruiseTransformConfig {
     bool enabled = true;
     CruiseTransformMode mode = CruiseTransformMode::split_wing;
+    bool sequence_override = false;
+    std::vector<CruiseTransformMode> sequence{
+        CruiseTransformMode::condense, CruiseTransformMode::split_wing, CruiseTransformMode::unzip,
+    };
     float hold_min_s = 8.0f;
     float hold_max_s = 20.0f;
     float switch_min_s = 1.5f;
@@ -130,7 +134,7 @@ public:
     explicit RouteMatcher(const MapGraph& map) : map_(map) {}
     std::vector<Point> build_trace(std::span<const NodeId> route, Pose truck, float lookahead,
                                    std::span<const Point> previous = {}, std::vector<LaneChange>* changes = nullptr,
-                                   DrivingLine line = {}, RouteInfo* info = nullptr);
+                                   const DrivingLine& line = {}, RouteInfo* info = nullptr);
 private:
     struct Candidate {
         const Lane* lane;
@@ -144,7 +148,7 @@ private:
 
 std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> route,
                                Pose truck, float lookahead, std::span<const Point> previous = {},
-                               std::vector<LaneChange>* changes = nullptr, DrivingLine line = {},
+                               std::vector<LaneChange>* changes = nullptr, const DrivingLine& line = {},
                                RouteInfo* info = nullptr);
 
 enum class SegmentBand {
@@ -194,6 +198,6 @@ private:
 
 // Each model contains one arrow occupying approximately 90% of its length.
 std::vector<Segment> ribbon_segments(std::span<const Point> path, float phase = 0.0f,
-                                     std::span<const LaneChange> changes = {}, DrivingLine line = {});
+                                     std::span<const LaneChange> changes = {}, const DrivingLine& line = {});
 
 } // namespace satnav

@@ -85,20 +85,31 @@ void AntiFatigueController::reset() {
 
 void AntiFatigueController::start_cycle(const CruiseTransformConfig& config) {
     cycle_modes_ = config.mode;
-    cycle_count_ = 0;
-    for (const auto mode : cruise_transform_modes) {
-        if (has_cruise_mode(config.mode, mode)) cycle_order_[cycle_count_++] = mode;
+    if (config.sequence_override) {
+        cycle_sequence_ = config.sequence;
+        cycle_count_ = cycle_sequence_.size();
+        render_mode_ = cycle_sequence_.front();
+    } else {
+        cycle_sequence_.clear();
+        cycle_count_ = 0;
+        for (const auto mode : cruise_transform_modes) {
+            if (has_cruise_mode(config.mode, mode)) cycle_order_[cycle_count_++] = mode;
+        }
+        std::shuffle(cycle_order_.begin(), cycle_order_.begin() + cycle_count_, cruise_random());
+        render_mode_ = cycle_order_[0];
     }
-    std::shuffle(cycle_order_.begin(), cycle_order_.begin() + cycle_count_, cruise_random());
     cycle_index_ = 0;
     cycle_started_ = false;
-    render_mode_ = cycle_order_[0];
     mode_strength_ = 1.0f;
     hold_remaining_s_ = random_duration(config.hold_min_s, config.hold_max_s);
     switch_duration_s_ = switch_elapsed_s_ = 0.0f;
 }
 
 void AntiFatigueController::advance_cycle(float dt, const CruiseTransformConfig& config) {
+    const bool manual = !cycle_sequence_.empty();
+    const std::span<const CruiseTransformMode> order = manual
+        ? std::span<const CruiseTransformMode>(cycle_sequence_)
+        : std::span<const CruiseTransformMode>(cycle_order_.data(), cycle_count_);
     while (dt > 0.0f) {
         if (switch_duration_s_ > 0.0f) {
             const float remaining = switch_duration_s_ - switch_elapsed_s_;
@@ -107,13 +118,13 @@ void AntiFatigueController::advance_cycle(float dt, const CruiseTransformConfig&
                 const float progress = switch_elapsed_s_ / switch_duration_s_;
                 // Rejoin the original arrows at the midpoint, then unfold the new mode.
                 // 在中点恢复原始箭头，随后展开为下一种模式。
-                render_mode_ = progress < 0.5f ? switch_from_ : cycle_order_[cycle_index_];
+                render_mode_ = progress < 0.5f ? switch_from_ : order[cycle_index_];
                 mode_strength_ = smootherstep(std::abs(2.0f * progress - 1.0f));
                 return;
             }
             dt -= remaining;
             switch_duration_s_ = switch_elapsed_s_ = 0.0f;
-            render_mode_ = cycle_order_[cycle_index_];
+            render_mode_ = order[cycle_index_];
             mode_strength_ = 1.0f;
             hold_remaining_s_ = random_duration(config.hold_min_s, config.hold_max_s);
         } else if (dt < hold_remaining_s_) {
@@ -123,12 +134,20 @@ void AntiFatigueController::advance_cycle(float dt, const CruiseTransformConfig&
             dt -= hold_remaining_s_;
             switch_from_ = render_mode_;
             if (++cycle_index_ == cycle_count_) {
-                std::shuffle(cycle_order_.begin(), cycle_order_.begin() + cycle_count_, cruise_random());
-                if (cycle_order_[0] == switch_from_) {
-                    const auto other = std::uniform_int_distribution<std::size_t>(1, cycle_count_ - 1)(cruise_random());
-                    std::swap(cycle_order_[0], cycle_order_[other]);
+                if (!manual) {
+                    std::shuffle(cycle_order_.begin(), cycle_order_.begin() + cycle_count_, cruise_random());
+                    if (cycle_order_[0] == switch_from_) {
+                        const auto other = std::uniform_int_distribution<std::size_t>(1, cycle_count_ - 1)(cruise_random());
+                        std::swap(cycle_order_[0], cycle_order_[other]);
+                    }
                 }
                 cycle_index_ = 0;
+            }
+            // Repeated sequence entries add another hold in the same mode.
+            // 连续重复的模式会增加一次保持时间。
+            if (order[cycle_index_] == switch_from_) {
+                hold_remaining_s_ = random_duration(config.hold_min_s, config.hold_max_s);
+                continue;
             }
             switch_duration_s_ = random_duration(config.switch_min_s, config.switch_max_s);
             switch_elapsed_s_ = 0.0f;
@@ -236,17 +255,21 @@ void AntiFatigueController::process(std::vector<Segment>& segments, const AntiFa
     // 3. Spatial wavefront progression & smooth reverse easing.
     const float transition_s = std::max(0.001f, ct.transition_s);
     const float ramp_m = std::max(0.001f, ct.wave_speed_mps * transition_s);
-    const bool multiple_modes = !std::has_single_bit(static_cast<unsigned>(ct.mode));
+    const bool multiple_modes = ct.sequence_override ? ct.sequence.size() > 1
+        : !std::has_single_bit(static_cast<unsigned>(ct.mode));
     if (!multiple_modes) {
-        render_mode_ = ct.mode;
+        render_mode_ = ct.sequence_override ? ct.sequence.front() : ct.mode;
         mode_strength_ = 1.0f;
         cycle_count_ = 0;
+        cycle_sequence_.clear();
     }
     if (cruise_active_) {
         const float previous_wave_front = wave_front_m_;
         wave_front_m_ = std::min(wave_front_m_ + ct.wave_speed_mps * wave_dt, 10000.0f);
         if (multiple_modes) {
-            if (cycle_count_ == 0 || cycle_modes_ != ct.mode || (!was_active && collapse_scale_ == 0.0f)) {
+            const bool order_changed = ct.sequence_override ? cycle_sequence_ != ct.sequence
+                : !cycle_sequence_.empty() || cycle_modes_ != ct.mode;
+            if (cycle_count_ == 0 || order_changed || (!was_active && collapse_scale_ == 0.0f)) {
                 start_cycle(ct);
             }
             if (cycle_started_) {

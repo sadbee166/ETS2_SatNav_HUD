@@ -664,13 +664,13 @@ std::size_t advance_jogs(std::vector<Point>& path, std::size_t first, std::size_
 
 std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> route,
                                Pose truck, float lookahead, std::span<const Point> previous,
-                               std::vector<LaneChange>* changes, DrivingLine line, RouteInfo* info) {
+                               std::vector<LaneChange>* changes, const DrivingLine& line, RouteInfo* info) {
     return RouteMatcher(map).build_trace(route, truck, lookahead, previous, changes, line, info);
 }
 
 std::vector<Point> RouteMatcher::build_trace(std::span<const NodeId> route, Pose truck, float lookahead,
                                              std::span<const Point> previous, std::vector<LaneChange>* changes,
-                                             DrivingLine line, RouteInfo* info) {
+                                             const DrivingLine& line, RouteInfo* info) {
     if (changes) changes->clear();
     if (info) *info = {};
     if (route.empty() || lookahead <= 0) return {};
@@ -921,7 +921,7 @@ std::vector<Point> RibbonSmoother::update(std::span<const Point> raw_path, float
     return smoothed_;
 }
 
-std::vector<Segment> ribbon_segments(std::span<const Point> path, float phase, std::span<const LaneChange> changes, DrivingLine line) {
+std::vector<Segment> ribbon_segments(std::span<const Point> path, float phase, std::span<const LaneChange> changes, const DrivingLine& line) {
     if (path.size() < 2) return {};
     const float total = path_length(path);
     if (total < 0.5f) return {};

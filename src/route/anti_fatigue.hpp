@@ -52,6 +52,7 @@ private:
     float collapse_scale_ = 0.0f;
     CruiseTransformMode cycle_modes_ = CruiseTransformMode::split_wing;
     std::array<CruiseTransformMode, cruise_transform_modes.size()> cycle_order_{};
+    std::vector<CruiseTransformMode> cycle_sequence_;
     std::size_t cycle_count_ = 0;
     std::size_t cycle_index_ = 0;
     bool cycle_started_ = false;

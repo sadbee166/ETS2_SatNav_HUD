@@ -610,6 +610,21 @@ void test_hud_config_parse_and_roundtrip() {
     CHECK(near(reversed.hold_min_s, 12.0f) && near(reversed.hold_max_s, 12.0f));
     CHECK(near(reversed.switch_min_s, 1.5f) && near(reversed.switch_max_s, 1.5f));
 
+    std::string manual_report;
+    const auto manual = hud::parse_hud_config(
+        "[cruise_transform]\nmode=unzip\nsequence_override=1\nsequence=condense, split_wing, condense, unzip\n",
+        &manual_report);
+    CHECK(manual_report.empty());
+    const auto manual_saved = hud::parse_hud_config(hud::format_hud_config(manual));
+    const auto& manual_ct = manual_saved.driving_line.anti_fatigue.cruise_transform;
+    const std::vector expected_sequence{satnav::CruiseTransformMode::condense, satnav::CruiseTransformMode::split_wing,
+                                        satnav::CruiseTransformMode::condense, satnav::CruiseTransformMode::unzip};
+    CHECK(manual_ct.sequence_override && manual_ct.sequence == expected_sequence);
+    CHECK(manual_ct.mode == satnav::CruiseTransformMode::unzip);
+    const auto invalid_sequence = hud::parse_hud_config("[cruise_transform]\nsequence=condense, bogus\n", &manual_report);
+    CHECK(manual_report.find("cruise_transform.sequence") != std::string::npos);
+    CHECK(!invalid_sequence.driving_line.anti_fatigue.cruise_transform.sequence_override);
+
     // Retired keys from older INIs are silently skipped without parse warnings.
     std::string legacy_fatigue_report;
     const auto old_drift = hud::parse_hud_config(

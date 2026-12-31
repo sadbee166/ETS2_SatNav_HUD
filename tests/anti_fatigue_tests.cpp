@@ -545,6 +545,64 @@ int main() {
         require(completed == 12 && varied_hold && varied_switch, "independently randomized holds and switches vary over time");
     }
 
+    // 8. An enabled manual sequence determines the starting mode, order and wraparound.
+    {
+        AntiFatigueController controller;
+        AntiFatigueConfig config;
+        auto& ct = config.cruise_transform;
+        ct.mode = CruiseTransformMode::split_wing;
+        ct.sequence_override = true;
+        ct.sequence = {CruiseTransformMode::condense, CruiseTransformMode::unzip,
+                       CruiseTransformMode::condense, CruiseTransformMode::split_wing};
+        ct.enter_delay_s = 0.0f;
+        ct.wave_speed_mps = 100.0f;
+        ct.transition_s = 0.1f;
+        ct.center_thread = false;
+        ct.hold_min_s = ct.hold_max_s = 1.0f;
+        ct.switch_min_s = ct.switch_max_s = 1.0f;
+        AntiFatigueInput input;
+        input.speed_mps = 22.0f;
+        const auto frame = [&](float dt) {
+            input.dt_seconds = dt;
+            auto segs = straight(12.0f);
+            controller.process(segs, input, config, 0, 1.0f);
+            return segs;
+        };
+        const auto mode = [](const std::vector<Segment>& segs) {
+            if (segs.front().shape == SegmentShape::left_wing) return CruiseTransformMode::split_wing;
+            if (segs.size() == 2) return CruiseTransformMode::condense;
+            return CruiseTransformMode::unzip;
+        };
+        auto segs = frame(0.215f);
+        require(mode(segs) == ct.sequence.front(), "manual sequence starts with its first mode even if absent from mode mask");
+        for (std::size_t i = 1; i <= ct.sequence.size() * 2; ++i) {
+            segs = frame(1.5f);
+            require(segs.size() == 12 && near(segs.front().start.x, 0.0f), "manual sequence retains the eased switch midpoint");
+            segs = frame(0.5f);
+            require(mode(segs) == ct.sequence[i % ct.sequence.size()], "manual sequence repeats all entries in exact order");
+        }
+        segs = frame(2.0f);
+        require(mode(segs) == CruiseTransformMode::unzip, "manual sequence reaches a noninitial mode before interruption");
+        input.speed_mps = 0.0f;
+        frame(0.2f);
+        input.speed_mps = 22.0f;
+        segs = frame(0.215f);
+        require(mode(segs) == ct.sequence.front(), "manual sequence restarts at the first mode after a cruise interruption");
+
+        ct.sequence = {CruiseTransformMode::unzip};
+        segs = frame(10.0f);
+        require(segs.size() == 12 && near(segs.front().start.x, -ct.split_offset_m), "one-entry manual sequence stays in that mode");
+        ct.sequence = {CruiseTransformMode::unzip, CruiseTransformMode::unzip, CruiseTransformMode::condense};
+        frame(0.0f);
+        segs = frame(1.5f);
+        require(near(segs.front().start.x, -ct.split_offset_m), "consecutive identical sequence entries each get a hold");
+        segs = frame(1.5f);
+        require(mode(segs) == CruiseTransformMode::condense, "switch follows both repeated holds");
+        ct.sequence_override = false;
+        segs = frame(10.0f);
+        require(mode(segs) == CruiseTransformMode::split_wing, "disabling override restores the mode setting");
+    }
+
     std::cout << "Anti-fatigue and cruise transform tests passed\n";
     return 0;
 }

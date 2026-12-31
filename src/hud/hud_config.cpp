@@ -13,6 +13,7 @@
 #include <numbers>
 #include <sstream>
 #include <system_error>
+#include <utility>
 
 namespace hud {
 
@@ -131,6 +132,29 @@ bool parse_cruise_modes(std::string_view value, CruiseTransformMode& out) {
         value.remove_prefix(comma + 1);
     }
     out = modes;
+    return true;
+}
+
+std::string format_cruise_sequence(std::span<const CruiseTransformMode> sequence) {
+    std::string result;
+    for (const auto mode : sequence) {
+        if (!result.empty()) result += ", ";
+        result += format_cruise_mode(mode);
+    }
+    return result;
+}
+
+bool parse_cruise_sequence(std::string_view value, std::vector<CruiseTransformMode>& out) {
+    std::vector<CruiseTransformMode> sequence;
+    for (;;) {
+        const auto comma = value.find(',');
+        CruiseTransformMode mode;
+        if (!parse_cruise_mode(trim_view(value.substr(0, comma)), mode)) return false;
+        sequence.push_back(mode);
+        if (comma == std::string_view::npos) break;
+        value.remove_prefix(comma + 1);
+    }
+    out = std::move(sequence);
     return true;
 }
 
@@ -467,6 +491,12 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "; One mode or a comma-separated list (split_wing, unzip, condense); multiple modes cycle randomly.\n"
         << "; 单个变形模式或以逗号分隔的多个模式（split_wing 分翼、unzip 展开、condense 精简）；多模式随机轮换。\n"
         << "mode = " << format_cruise_modes(ct.mode) << "\n"
+        << "; Follow the manual sequence instead of shuffled modes (1 = on, 0 = off).\n"
+        << "; 按手动顺序轮换而非随机模式（1 = 开，0 = 关）。\n"
+        << "sequence_override = " << (ct.sequence_override ? 1 : 0) << "\n"
+        << "; Ordered loop of comma-separated modes; repeats are allowed.\n"
+        << "; 按逗号分隔的模式顺序循环，允许重复。\n"
+        << "sequence = " << format_cruise_sequence(ct.sequence) << "\n"
         << "; Random hold duration range for each mode (s) [0.1 .. 600].\n"
         << "; 每种模式的随机保持时间范围（秒）[0.1 .. 600]。\n"
         << "hold_min_s = " << std::setprecision(2) << ct.hold_min_s << "\n"
@@ -686,6 +716,14 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
                 seen_keys |= 1ull << (kCtBase + 1);
                 if (!parse_cruise_modes(val, ct.mode))
                     problems << " invalid mode for '" << id << "': '" << val << "';";
+            } else if (key == "sequence_override") {
+                seen_cycle_keys |= 1u << 4;
+                if (!parse_bool_strict(val, ct.sequence_override))
+                    problems << " invalid bool for '" << id << "': '" << val << "';";
+            } else if (key == "sequence") {
+                seen_cycle_keys |= 1u << 5;
+                if (!parse_cruise_sequence(val, ct.sequence))
+                    problems << " invalid sequence for '" << id << "': '" << val << "';";
             } else if (key == "hold_min_s") {
                 parse_cycle_float(0, ct.hold_min_s);
             } else if (key == "hold_max_s") {
@@ -951,7 +989,7 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
         cfg.driving_line.anti_fatigue.drift_glow_distance_m = legacy_drift_distance;
     clamp_hud_config(cfg);
     if (has_missing_keys) {
-        *has_missing_keys = (seen_keys != kAllKnownKeysMask) || (seen_media_keys != kAllMediaKeysMask) || seen_cycle_keys != 0x0f;
+        *has_missing_keys = (seen_keys != kAllKnownKeysMask) || (seen_media_keys != kAllMediaKeysMask) || seen_cycle_keys != 0x3f;
     }
     if (report) {
         const std::string p = problems.str();
