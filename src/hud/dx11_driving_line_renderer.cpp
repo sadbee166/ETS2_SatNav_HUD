@@ -12,6 +12,10 @@ namespace hud {
 namespace {
 
 constexpr float kSectorSize = 512.0f;
+// ETS2 renders world geometry in reversed-Z within viewport depth [0.01, 0.9]
+// (skybox [0, 0.01], cab interior [0.9, 1.0]).
+constexpr float kEts2WorldMinDepth = 0.01f;
+constexpr float kEts2WorldMaxDepth = 0.9f;
 
 struct alignas(16) DrivingLineConstants {
     float vp[16]; // row-major world-sector -> clip
@@ -910,7 +914,8 @@ bool Dx11DrivingLineRenderer::render_to_rtv(ID3D11RenderTargetView* rtv,
     D3D11_VIEWPORT vp_rect{};
     vp_rect.Width = static_cast<float>(width);
     vp_rect.Height = static_cast<float>(height);
-    vp_rect.MaxDepth = 1.0f;
+    vp_rect.MinDepth = reversed_z ? kEts2WorldMinDepth : 0.0f;
+    vp_rect.MaxDepth = reversed_z ? kEts2WorldMaxDepth : 1.0f;
     context_->RSSetViewports(1, &vp_rect);
 
     const FLOAT bf[4]{0, 0, 0, 0};
