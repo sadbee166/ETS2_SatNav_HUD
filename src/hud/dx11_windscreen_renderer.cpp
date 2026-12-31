@@ -420,6 +420,16 @@ void Dx11WindscreenRenderer::shutdown() {
     hud_srv_.Reset();
     hud_rtv_.Reset();
     hud_texture_.Reset();
+    media_srv_.Reset();
+    media_rtv_.Reset();
+    media_texture_.Reset();
+    media_tex_w_ = 0;
+    media_tex_h_ = 0;
+    cover_art_srv_.Reset();
+    cover_art_texture_.Reset();
+    cover_art_w_ = 0;
+    cover_art_h_ = 0;
+    cover_art_generation_ = 0;
     quad_vs_.Reset();
     quad_vs_gpu_cab_.Reset();
     quad_ps_.Reset();
@@ -627,13 +637,140 @@ void Dx11WindscreenRenderer::render_offscreen_pass(const HudFrameState& state, c
     ImGui::SetCurrentContext(prev_ctx);
 }
 
+bool Dx11WindscreenRenderer::ensure_media_offscreen_target(int width, int height) {
+    if (media_texture_ && media_tex_w_ == width && media_tex_h_ == height) return true;
+    media_srv_.Reset();
+    media_rtv_.Reset();
+    media_texture_.Reset();
+    media_tex_w_ = 0;
+    media_tex_h_ = 0;
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(width);
+    td.Height = static_cast<UINT>(height);
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
+    if (FAILED(device_->CreateTexture2D(&td, nullptr, &media_texture_))) return false;
+    if (FAILED(device_->CreateRenderTargetView(media_texture_.Get(), nullptr, &media_rtv_))) {
+        media_texture_.Reset();
+        return false;
+    }
+    if (FAILED(device_->CreateShaderResourceView(media_texture_.Get(), nullptr, &media_srv_))) {
+        media_rtv_.Reset();
+        media_texture_.Reset();
+        return false;
+    }
+    media_tex_w_ = width;
+    media_tex_h_ = height;
+    return true;
+}
+
+void Dx11WindscreenRenderer::upload_cover_art_if_needed(const MediaPanelState& media) {
+    if (!media.show_cover_art || !media.artwork ||
+        media.artwork->width == 0 || media.artwork->height == 0 ||
+        media.artwork->rgba.size() < static_cast<std::size_t>(media.artwork->width) * media.artwork->height * 4u) {
+        if (cover_art_generation_ != media.art_generation) {
+            cover_art_srv_.Reset();
+            cover_art_texture_.Reset();
+            cover_art_w_ = 0;
+            cover_art_h_ = 0;
+            cover_art_generation_ = media.art_generation;
+        }
+        return;
+    }
+    if (cover_art_texture_ && cover_art_generation_ == media.art_generation) {
+        return;
+    }
+
+    const UINT w = media.artwork->width;
+    const UINT h = media.artwork->height;
+    if (!cover_art_texture_ || cover_art_w_ != w || cover_art_h_ != h) {
+        cover_art_srv_.Reset();
+        cover_art_texture_.Reset();
+        cover_art_w_ = 0;
+        cover_art_h_ = 0;
+
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+        D3D11_SUBRESOURCE_DATA init_data{};
+        init_data.pSysMem = media.artwork->rgba.data();
+        init_data.SysMemPitch = w * 4u;
+
+        if (FAILED(device_->CreateTexture2D(&td, &init_data, &cover_art_texture_))) return;
+        if (FAILED(device_->CreateShaderResourceView(cover_art_texture_.Get(), nullptr, &cover_art_srv_))) {
+            cover_art_texture_.Reset();
+            return;
+        }
+        cover_art_w_ = w;
+        cover_art_h_ = h;
+    } else {
+        context_->UpdateSubresource(cover_art_texture_.Get(), 0, nullptr,
+                                    media.artwork->rgba.data(), w * 4u, 0);
+    }
+    cover_art_generation_ = media.art_generation;
+}
+
+bool Dx11WindscreenRenderer::render_media_offscreen_pass(const MediaPanelState& media, const HudPalette& palette) {
+    if (!media.visible) return false;
+    const int cw = (media.layout == MediaPanelLayout::landscape) ? kMediaLandscapeWidth : kMediaPortraitWidth;
+    const int ch = (media.layout == MediaPanelLayout::landscape) ? kMediaLandscapeHeight : kMediaPortraitHeight;
+    if (!ensure_media_offscreen_target(cw, ch)) return false;
+
+    upload_cover_art_if_needed(media);
+    const ImTextureID art_tex = (media.show_cover_art && cover_art_srv_)
+        ? reinterpret_cast<ImTextureID>(cover_art_srv_.Get())
+        : 0;
+
+    ImGuiContext* prev_ctx = ImGui::GetCurrentContext();
+    ImGui::SetCurrentContext(imgui_ctx_);
+
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(static_cast<float>(cw), static_cast<float>(ch));
+    io.DeltaTime = 1.0f / 60.0f;
+
+    ImGui_ImplDX11_NewFrame();
+    ImGui::NewFrame();
+    paint_media_panel(ImGui::GetBackgroundDrawList(), cw, ch, media, fonts_, palette, art_tex);
+    ImGui::Render();
+
+    const float clear_rgba[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    ID3D11RenderTargetView* offscreen = media_rtv_.Get();
+    context_->OMSetRenderTargets(1, &offscreen, nullptr);
+    context_->ClearRenderTargetView(offscreen, clear_rgba);
+
+    D3D11_VIEWPORT vp{};
+    vp.Width = static_cast<float>(cw);
+    vp.Height = static_cast<float>(ch);
+    vp.MaxDepth = 1.0f;
+    context_->RSSetViewports(1, &vp);
+
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    ImGui::SetCurrentContext(prev_ctx);
+    return true;
+}
+
 bool Dx11WindscreenRenderer::composite_quad_pass(ID3D11RenderTargetView* backbuffer_rtv,
                                                  UINT width, UINT height,
                                                  const ProjectedQuad* cpu_quad,
                                                  const GpuCabProjectionInput* gpu_cab,
                                                  float opacity,
                                                  ID3D11RenderTargetView* ui_coverage_rtv,
-                                                 DXGI_COLOR_SPACE_TYPE color_space) {
+                                                 DXGI_COLOR_SPACE_TYPE color_space,
+                                                 ID3D11ShaderResourceView* source_srv,
+                                                 int source_w, int source_h) {
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (gpu_cab) {
         if (!gpu_cab->cab_state_srv) return false;
@@ -671,8 +808,8 @@ bool Dx11WindscreenRenderer::composite_quad_pass(ID3D11RenderTargetView* backbuf
     if (FAILED(context_->Map(quad_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
     QuadConstants c{};
     c.opacity = std::clamp(opacity, 0.0f, 1.0f);
-    c.texel_x = 1.0f / static_cast<float>(kHudCanvasWidth);
-    c.texel_y = 1.0f / static_cast<float>(kHudCanvasHeight);
+    c.texel_x = 1.0f / static_cast<float>(std::max(1, source_w));
+    c.texel_y = 1.0f / static_cast<float>(std::max(1, source_h));
     c.color_space_mode = classify_color_space(color_space);
     std::memcpy(mapped.pData, &c, sizeof(c));
     context_->Unmap(quad_cb_.Get(), 0);
@@ -717,7 +854,7 @@ bool Dx11WindscreenRenderer::composite_quad_pass(ID3D11RenderTargetView* backbuf
     context_->PSSetShader(ui_coverage_rtv ? quad_ps_coverage_.Get() : quad_ps_.Get(), nullptr, 0);
 
     ID3D11Buffer* cb = quad_cb_.Get();
-    ID3D11ShaderResourceView* srv = hud_srv_.Get();
+    ID3D11ShaderResourceView* srv = source_srv;
     ID3D11SamplerState* samp = sampler_.Get();
     context_->PSSetConstantBuffers(0, 1, &cb);
     context_->PSSetShaderResources(0, 1, &srv);
@@ -740,14 +877,30 @@ bool Dx11WindscreenRenderer::render_to_rtv(ID3D11RenderTargetView* backbuffer_rt
                                            float opacity,
                                            ID3D11RenderTargetView* ui_coverage_rtv,
                                            DXGI_COLOR_SPACE_TYPE color_space,
-                                           const HudPalette& palette) {
+                                           const HudPalette& palette,
+                                           const MediaWingRenderInput* media_wing) {
     if (!initialized_ || !backbuffer_rtv || !state.active || !quad.visible || width == 0 || height == 0) {
         return false;
     }
 
     D3D11StateGuard guard(context_.Get());
     render_offscreen_pass(state, palette);
-    return composite_quad_pass(backbuffer_rtv, width, height, &quad, nullptr, opacity, ui_coverage_rtv, color_space);
+    const bool draw_media = media_wing && media_wing->state && media_wing->state->visible &&
+                            media_wing->cpu_quad && media_wing->cpu_quad->visible &&
+                            render_media_offscreen_pass(*media_wing->state, palette);
+
+    if (!composite_quad_pass(backbuffer_rtv, width, height, &quad, nullptr, opacity,
+                             ui_coverage_rtv, color_space, hud_srv_.Get(),
+                             kHudCanvasWidth, kHudCanvasHeight)) {
+        return false;
+    }
+    if (draw_media) {
+        const float media_op = std::clamp(media_wing->opacity * media_wing->state->alpha_scale, 0.0f, 1.0f);
+        composite_quad_pass(backbuffer_rtv, width, height, media_wing->cpu_quad, nullptr, media_op,
+                            ui_coverage_rtv, color_space, media_srv_.Get(),
+                            media_tex_w_, media_tex_h_);
+    }
+    return true;
 }
 
 bool Dx11WindscreenRenderer::render_to_rtv_gpu_cab(ID3D11RenderTargetView* backbuffer_rtv,
@@ -757,14 +910,31 @@ bool Dx11WindscreenRenderer::render_to_rtv_gpu_cab(ID3D11RenderTargetView* backb
                                                    float opacity,
                                                    ID3D11RenderTargetView* ui_coverage_rtv,
                                                    DXGI_COLOR_SPACE_TYPE color_space,
-                                                   const HudPalette& palette) {
+                                                   const HudPalette& palette,
+                                                   const MediaWingRenderInput* media_wing) {
     if (!initialized_ || !backbuffer_rtv || !state.active || !gpu_cab.cab_state_srv || width == 0 || height == 0) {
         return false;
     }
 
     D3D11StateGuard guard(context_.Get());
     render_offscreen_pass(state, palette);
-    return composite_quad_pass(backbuffer_rtv, width, height, nullptr, &gpu_cab, opacity, ui_coverage_rtv, color_space);
+    const bool draw_media = media_wing && media_wing->state && media_wing->state->visible &&
+                            render_media_offscreen_pass(*media_wing->state, palette);
+
+    if (!composite_quad_pass(backbuffer_rtv, width, height, nullptr, &gpu_cab, opacity,
+                             ui_coverage_rtv, color_space, hud_srv_.Get(),
+                             kHudCanvasWidth, kHudCanvasHeight)) {
+        return false;
+    }
+    if (draw_media) {
+        GpuCabProjectionInput wing_gpu = gpu_cab;
+        wing_gpu.mount = media_wing->gpu_mount;
+        const float media_op = std::clamp(media_wing->opacity * media_wing->state->alpha_scale, 0.0f, 1.0f);
+        composite_quad_pass(backbuffer_rtv, width, height, nullptr, &wing_gpu, media_op,
+                            ui_coverage_rtv, color_space, media_srv_.Get(),
+                            media_tex_w_, media_tex_h_);
+    }
+    return true;
 }
 
 bool Dx11WindscreenRenderer::ensure_swapchain_rtv(IDXGISwapChain* swap_chain, UINT& width, UINT& height, std::string* error) {
@@ -819,11 +989,12 @@ bool Dx11WindscreenRenderer::render_to_swapchain(IDXGISwapChain* swap_chain,
                                                  float opacity, std::string* error,
                                                  ID3D11RenderTargetView* ui_coverage_rtv,
                                                  DXGI_COLOR_SPACE_TYPE color_space,
-                                                 const HudPalette& palette) {
+                                                 const HudPalette& palette,
+                                                 const MediaWingRenderInput* media_wing) {
     UINT width = 0, height = 0;
     if (!ensure_swapchain_rtv(swap_chain, width, height, error)) return false;
     if (!render_to_rtv(cached_backbuffer_rtv_.Get(), width, height,
-                       state, quad, opacity, ui_coverage_rtv, color_space, palette)) {
+                       state, quad, opacity, ui_coverage_rtv, color_space, palette, media_wing)) {
         if (error) *error = "HUD render pass failed";
         return false;
     }
@@ -836,11 +1007,12 @@ bool Dx11WindscreenRenderer::render_to_swapchain_gpu_cab(IDXGISwapChain* swap_ch
                                                          float opacity, std::string* error,
                                                          ID3D11RenderTargetView* ui_coverage_rtv,
                                                          DXGI_COLOR_SPACE_TYPE color_space,
-                                                         const HudPalette& palette) {
+                                                         const HudPalette& palette,
+                                                         const MediaWingRenderInput* media_wing) {
     UINT width = 0, height = 0;
     if (!ensure_swapchain_rtv(swap_chain, width, height, error)) return false;
     if (!render_to_rtv_gpu_cab(cached_backbuffer_rtv_.Get(), width, height,
-                               state, gpu_cab, opacity, ui_coverage_rtv, color_space, palette)) {
+                               state, gpu_cab, opacity, ui_coverage_rtv, color_space, palette, media_wing)) {
         if (error) *error = "HUD GPU cab render pass failed";
         return false;
     }

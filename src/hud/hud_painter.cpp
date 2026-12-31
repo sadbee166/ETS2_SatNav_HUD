@@ -556,10 +556,34 @@ HudFonts load_hud_fonts(ImGuiIO& io) {
     }
 
     if (chosen) {
-        fonts.regular = io.Fonts->AddFontFromFileTTF(chosen, 22.0f);
-        fonts.medium  = io.Fonts->AddFontFromFileTTF(chosen, 28.0f);
-        fonts.large   = io.Fonts->AddFontFromFileTTF(chosen, 48.0f);
-        fonts.gear    = io.Fonts->AddFontFromFileTTF(chosen, 82.0f);
+        const char* cjk_candidates[] = {
+            "C:\\Windows\\Fonts\\msyh.ttc",
+            "C:\\Windows\\Fonts\\msyhbd.ttc",
+            "C:\\Windows\\Fonts\\YuGothM.ttc",
+            "C:\\Windows\\Fonts\\segoeui.ttf"
+        };
+        const char* cjk_fallback = nullptr;
+        for (const char* path : cjk_candidates) {
+            if (std::filesystem::exists(path)) {
+                cjk_fallback = path;
+                break;
+            }
+        }
+
+        auto load_with_fallback = [&](float size, bool merge_cjk) -> ImFont* {
+            ImFont* f = io.Fonts->AddFontFromFileTTF(chosen, size);
+            if (f && merge_cjk && cjk_fallback) {
+                ImFontConfig merge_cfg{};
+                merge_cfg.MergeMode = true;
+                io.Fonts->AddFontFromFileTTF(cjk_fallback, size, &merge_cfg);
+            }
+            return f;
+        };
+
+        fonts.regular = load_with_fallback(22.0f, true);
+        fonts.medium  = load_with_fallback(28.0f, true);
+        fonts.large   = load_with_fallback(48.0f, false);
+        fonts.gear    = load_with_fallback(82.0f, false);
     }
     if (!fonts.regular) {
         ImFont* fallback = io.Fonts->AddFontDefault();
@@ -569,6 +593,253 @@ HudFonts load_hud_fonts(ImGuiIO& io) {
         fonts.gear = fallback;
     }
     return fonts;
+}
+
+namespace {
+
+void draw_marquee_text(ImDrawList* draw, const PaintPalette& pal, ImFont* font, float size,
+                       ImVec2 box_min, float box_w, ImU32 color, const char* text, double time_sec) {
+    if (!text || !text[0] || box_w <= 2.0f) return;
+    const ImVec2 sz = font ? font->CalcTextSizeA(size, FLT_MAX, 0.0f, text) : ImGui::CalcTextSize(text);
+    const float overflow = sz.x - box_w;
+    float scroll_x = 0.0f;
+    if (overflow > 2.0f) {
+        constexpr double kPauseStart = 1.6;
+        constexpr double kPauseEnd = 1.4;
+        constexpr double kSpeedPxPerSec = 36.0;
+        const double travel = static_cast<double>(overflow) / kSpeedPxPerSec;
+        const double cycle = kPauseStart + travel + kPauseEnd + travel;
+        const double phase = std::fmod(std::max(0.0, time_sec), cycle);
+        if (phase < kPauseStart) {
+            scroll_x = 0.0f;
+        } else if (phase < kPauseStart + travel) {
+            scroll_x = static_cast<float>((phase - kPauseStart) * kSpeedPxPerSec);
+        } else if (phase < kPauseStart + travel + kPauseEnd) {
+            scroll_x = overflow;
+        } else {
+            scroll_x = overflow - static_cast<float>((phase - kPauseStart - travel - kPauseEnd) * kSpeedPxPerSec);
+        }
+    }
+    draw->PushClipRect(box_min, ImVec2(box_min.x + box_w, box_min.y + size + 8.0f), true);
+    draw_text_shadow(draw, pal, font, size, ImVec2(box_min.x - scroll_x, box_min.y), color, text);
+    draw->PopClipRect();
+}
+
+void draw_play_pause_icon(ImDrawList* draw, ImVec2 pos, float h, bool playing, ImU32 color) {
+    if (playing) {
+        draw->AddTriangleFilled(
+            ImVec2(pos.x, pos.y),
+            ImVec2(pos.x + h * 0.85f, pos.y + h * 0.5f),
+            ImVec2(pos.x, pos.y + h),
+            color);
+    } else {
+        const float bar_w = std::max(2.5f, h * 0.28f);
+        draw->AddRectFilled(ImVec2(pos.x, pos.y), ImVec2(pos.x + bar_w, pos.y + h), color, 1.0f);
+        draw->AddRectFilled(ImVec2(pos.x + bar_w * 1.8f, pos.y),
+                            ImVec2(pos.x + bar_w * 2.8f, pos.y + h), color, 1.0f);
+    }
+}
+
+void draw_cover_art_box(ImDrawList* draw, const PaintPalette& pal, ImVec2 mn, ImVec2 mx,
+                        ImTextureID cover_art_tex, float brightness, bool playing) {
+    draw_chamfer_box(draw, mn, mx, 6.0f, pal.glass_fill(165),
+                     playing ? pal.accent(200) : pal.primary_dim(120), 1.8f);
+    const ImVec2 inner_min{mn.x + 4.0f, mn.y + 4.0f};
+    const ImVec2 inner_max{mx.x - 4.0f, mx.y - 4.0f};
+    if (cover_art_tex != 0) {
+        const int v = std::clamp(static_cast<int>(std::lround(255.0f * brightness)), 24, 255);
+        const ImU32 tint = IM_COL32(v, v, v, 245);
+        draw->AddImageRounded(cover_art_tex, inner_min, inner_max, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), tint, 4.0f);
+    } else {
+        // Vector disc placeholder when the active player provides no artwork.
+        const ImVec2 c{(inner_min.x + inner_max.x) * 0.5f, (inner_min.y + inner_max.y) * 0.5f};
+        const float r = std::min(inner_max.x - inner_min.x, inner_max.y - inner_min.y) * 0.36f;
+        draw->AddCircle(c, r, pal.primary_dim(140), 32, 2.0f);
+        draw->AddCircle(c, r * 0.62f, pal.primary_dim(85), 24, 1.4f);
+        draw->AddCircleFilled(c, r * 0.22f, pal.accent(180), 20);
+        draw->AddCircleFilled(c, r * 0.08f, pal.glass_fill(230), 16);
+    }
+}
+
+void draw_progress_section(ImDrawList* draw, const PaintPalette& pal, const HudFonts& f,
+                           float x0, float x1, float bar_y, const MediaPanelState& media) {
+    if (!media.has_duration) return;
+    const float bar_h = 6.0f;
+    const float p = std::clamp(media.progress, 0.0f, 1.0f);
+    draw->AddRectFilled(ImVec2(x0, bar_y), ImVec2(x1, bar_y + bar_h), pal.primary_dim(55), 3.0f);
+    if (p > 0.002f) {
+        const float fill_x = x0 + (x1 - x0) * p;
+        draw->AddRectFilled(ImVec2(x0, bar_y), ImVec2(fill_x, bar_y + bar_h), pal.accent(235), 3.0f);
+        draw->AddCircleFilled(ImVec2(fill_x, bar_y + bar_h * 0.5f), 4.5f, pal.primary(250), 12);
+    }
+    const float time_y = bar_y + 11.0f;
+    draw_text_shadow(draw, pal, f.regular, 15.0f, ImVec2(x0, time_y), pal.primary_dim(205),
+                     media.elapsed_text.c_str());
+    draw_text_right(draw, pal, f.regular, 15.0f, ImVec2(x1, time_y + 7.5f), pal.primary_dim(205),
+                    media.duration_text.c_str());
+}
+
+void draw_visualizer_section(ImDrawList* draw, const PaintPalette& pal,
+                             float x0, float x1, float y_top, float y_bot,
+                             const MediaPanelState& media, bool playing) {
+    if (!media.show_visualizer || media.visualizer_bar_count <= 0) return;
+    const float max_h = y_bot - y_top;
+    const float total_w = x1 - x0;
+    if (max_h < 6.0f || total_w < 16.0f) return;
+
+    const int n = std::clamp(media.visualizer_bar_count, 8, static_cast<int>(AudioSpectrumSnapshot::kMaxBands));
+    const float gap = (n > 20) ? 2.0f : 3.0f;
+    const float bar_w = std::max(2.0f, (total_w - gap * static_cast<float>(n - 1)) / static_cast<float>(n));
+
+    draw->AddLine(ImVec2(x0, y_bot), ImVec2(x1, y_bot), pal.primary_dim(55), 1.0f);
+
+    const ImU32 rest_col = pal.primary_dim(playing ? 45 : 28);
+    const ImU32 col_bot = playing ? pal.primary(215) : pal.primary_dim(105);
+
+    for (int i = 0; i < n; ++i) {
+        const float bx0 = x0 + static_cast<float>(i) * (bar_w + gap);
+        const float bx1 = std::min(x1, bx0 + bar_w);
+        if (bx1 <= bx0) break;
+
+        const float v = std::clamp(media.visualizer_bands[static_cast<std::size_t>(i)], 0.0f, 1.0f);
+        const float p = std::clamp(media.visualizer_peaks[static_cast<std::size_t>(i)], 0.0f, 1.0f);
+
+        draw->AddRectFilled(ImVec2(bx0, y_bot - 2.0f), ImVec2(bx1, y_bot), rest_col);
+
+        if (v > 0.01f) {
+            const float bh = std::max(2.0f, v * max_h);
+            const float by0 = y_bot - bh;
+            const ImU32 col_top = playing
+                ? (v >= 0.78f ? pal.caution(248) : (v >= 0.42f ? pal.accent(240) : pal.primary(235)))
+                : pal.primary_dim(115);
+            draw->AddRectFilledMultiColor(ImVec2(bx0, by0), ImVec2(bx1, y_bot),
+                                          col_top, col_top, col_bot, col_bot);
+        }
+
+        if (p > 0.03f) {
+            constexpr float cap_h = 2.0f;
+            const float cap_y = std::max(y_top, y_bot - p * max_h - cap_h);
+            const ImU32 cap_col = playing
+                ? (p >= 0.78f ? pal.caution(255) : pal.accent(245))
+                : pal.primary_dim(135);
+            draw->AddRectFilled(ImVec2(bx0, cap_y), ImVec2(bx1, cap_y + cap_h), cap_col, 1.0f);
+        }
+    }
+}
+
+} // namespace
+
+void paint_media_panel(ImDrawList* draw, int canvas_w, int canvas_h,
+                       const MediaPanelState& media, const HudFonts& fonts,
+                       const HudPalette& palette, ImTextureID cover_art_tex) {
+    if (!draw || !media.visible || canvas_w <= 0 || canvas_h <= 0) return;
+    const float w = static_cast<float>(canvas_w);
+    const float h = static_cast<float>(canvas_h);
+    const PaintPalette pal{palette, 1.0f};
+    const bool playing = (media.status == MediaPlaybackStatus::playing);
+
+    // Outer chamfered glass frame + subtle avionics corner brackets.
+    const ImVec2 card_min{4.0f, 4.0f};
+    const ImVec2 card_max{w - 4.0f, h - 4.0f};
+    draw_chamfer_box(draw, card_min, card_max, 12.0f, pal.glass_fill(135),
+                     playing ? pal.accent(185) : pal.primary_dim(115), 2.0f);
+    draw_corner_brackets(draw, pal, {card_min.x + 4.0f, card_min.y + 4.0f},
+                         {card_max.x - 4.0f, card_max.y - 4.0f}, 14.0f,
+                         playing ? pal.accent(215) : pal.primary_dim(130), 1.8f);
+
+    const char* status_label = playing
+        ? "NOW PLAYING"
+        : (media.status == MediaPlaybackStatus::paused ? "PAUSED" : "MEDIA");
+
+    if (media.layout == MediaPanelLayout::landscape) {
+        const bool show_art = media.show_cover_art;
+        float text_x0 = 22.0f;
+        const float text_x1 = w - 22.0f;
+        if (show_art) {
+            const float art_sz = h - 40.0f;
+            draw_cover_art_box(draw, pal, {20.0f, 20.0f}, {20.0f + art_sz, 20.0f + art_sz},
+                               cover_art_tex, media.cover_art_brightness, playing);
+            text_x0 = 20.0f + art_sz + 18.0f;
+        }
+        const float text_w = std::max(10.0f, text_x1 - text_x0);
+
+        // Header row
+        draw_play_pause_icon(draw, {text_x0, 21.0f}, 12.0f, playing,
+                             playing ? pal.accent(245) : pal.caution(235));
+        draw_text_shadow(draw, pal, fonts.regular, 14.0f, {text_x0 + 18.0f, 19.0f},
+                         playing ? pal.accent(220) : pal.primary_dim(190), status_label);
+        if (!media.source_app.empty()) {
+            draw_text_right(draw, pal, fonts.regular, 13.0f, {text_x1, 26.0f},
+                            pal.primary_dim(165), media.source_app.c_str());
+        }
+        draw->AddLine({text_x0, 40.0f}, {text_x1, 40.0f}, pal.primary_dim(65), 1.0f);
+
+        // Title / Artist / Album
+        draw_marquee_text(draw, pal, fonts.medium, 23.0f, {text_x0, 48.0f}, text_w,
+                          pal.primary(250), media.title.c_str(), media.time_sec);
+        if (!media.artist.empty()) {
+            draw_marquee_text(draw, pal, fonts.regular, 18.0f, {text_x0, 78.0f}, text_w,
+                              pal.accent(230), media.artist.c_str(), media.time_sec);
+        }
+        if (!media.album.empty()) {
+            draw_marquee_text(draw, pal, fonts.regular, 15.0f, {text_x0, 102.0f}, text_w,
+                              pal.primary_dim(175), media.album.c_str(), media.time_sec);
+        }
+
+        const float bar_y = h - 42.0f;
+        const float viz_bot = media.has_duration ? (bar_y - 6.0f) : (h - 20.0f);
+        draw_visualizer_section(draw, pal, text_x0, text_x1, 121.0f, viz_bot, media, playing);
+        draw_progress_section(draw, pal, fonts, text_x0, text_x1, bar_y, media);
+        return;
+    }
+
+    // Portrait layout (360 x 440)
+    const float pad = 22.0f;
+    const float x0 = pad;
+    const float x1 = w - pad;
+    const float content_w = x1 - x0;
+
+    // Header row
+    draw_play_pause_icon(draw, {x0, 21.0f}, 12.0f, playing,
+                         playing ? pal.accent(245) : pal.caution(235));
+    draw_text_shadow(draw, pal, fonts.regular, 14.0f, {x0 + 18.0f, 19.0f},
+                     playing ? pal.accent(220) : pal.primary_dim(190), status_label);
+    if (!media.source_app.empty()) {
+        draw_text_right(draw, pal, fonts.regular, 13.0f, {x1, 26.0f},
+                        pal.primary_dim(165), media.source_app.c_str());
+    }
+    draw->AddLine({x0, 41.0f}, {x1, 41.0f}, pal.primary_dim(65), 1.0f);
+
+    float y = 54.0f;
+    if (media.show_cover_art) {
+        const float art_sz = 204.0f;
+        const float art_x0 = (w - art_sz) * 0.5f;
+        draw_cover_art_box(draw, pal, {art_x0, y}, {art_x0 + art_sz, y + art_sz},
+                           cover_art_tex, media.cover_art_brightness, playing);
+        y += art_sz + 18.0f;
+    } else {
+        y = 110.0f;
+    }
+
+    // Title / Artist / Album
+    draw_marquee_text(draw, pal, fonts.medium, 24.0f, {x0, y}, content_w,
+                      pal.primary(250), media.title.c_str(), media.time_sec);
+    y += 32.0f;
+    if (!media.artist.empty()) {
+        draw_marquee_text(draw, pal, fonts.regular, 19.0f, {x0, y}, content_w,
+                          pal.accent(230), media.artist.c_str(), media.time_sec);
+        y += 25.0f;
+    }
+    if (!media.album.empty()) {
+        draw_marquee_text(draw, pal, fonts.regular, 15.0f, {x0, y}, content_w,
+                          pal.primary_dim(175), media.album.c_str(), media.time_sec);
+    }
+
+    const float bar_y = h - 46.0f;
+    const float viz_top = media.has_duration ? 358.0f : 362.0f;
+    const float viz_bot = media.has_duration ? (bar_y - 8.0f) : (h - 22.0f);
+    draw_visualizer_section(draw, pal, x0, x1, viz_top, viz_bot, media, playing);
+    draw_progress_section(draw, pal, fonts, x0, x1, bar_y, media);
 }
 
 void paint_hud_canvas(ImDrawList* draw, const HudFrameState& state, const HudFonts& fonts,

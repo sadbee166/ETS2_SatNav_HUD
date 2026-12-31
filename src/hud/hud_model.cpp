@@ -231,4 +231,90 @@ HudFrameState build_hud_state(const TelemetrySnapshot& t, double time_sec) {
     return out;
 }
 
+std::string format_media_time(double seconds) {
+    if (!std::isfinite(seconds) || seconds < 0.0) seconds = 0.0;
+    const auto total = static_cast<long long>(std::floor(seconds + 0.001));
+    const long long hrs = total / 3600;
+    const long long mins = (total % 3600) / 60;
+    const long long secs = total % 60;
+    char buf[32]{};
+    if (hrs > 0) {
+        std::snprintf(buf, sizeof(buf), "%lld:%02lld:%02lld", hrs, mins, secs);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%lld:%02lld", mins, secs);
+    }
+    return buf;
+}
+
+MediaPanelState build_media_panel_state(const MediaSnapshot& snapshot,
+                                        const MediaPanelConfig& cfg,
+                                        double now_steady_s,
+                                        float hud_brightness,
+                                        const AudioSpectrumSnapshot* spectrum) {
+    MediaPanelState out{};
+    out.layout = cfg.layout;
+    out.status = snapshot.status;
+    out.show_cover_art = cfg.show_cover_art;
+    out.cover_art_brightness = std::clamp(cfg.cover_art_brightness * hud_brightness, 0.05f, 1.5f);
+    out.time_sec = now_steady_s;
+
+    if (!cfg.enabled || !snapshot.has_session || snapshot.status == MediaPlaybackStatus::closed) {
+        out.visible = false;
+        return out;
+    }
+
+    const bool paused_or_stopped =
+        snapshot.status == MediaPlaybackStatus::paused ||
+        snapshot.status == MediaPlaybackStatus::stopped;
+
+    float alpha = 1.0f;
+    if (paused_or_stopped && cfg.auto_hide_paused_s > 0.0f) {
+        const double paused_elapsed = std::max(0.0, now_steady_s - snapshot.status_changed_steady_s);
+        if (paused_elapsed >= static_cast<double>(cfg.auto_hide_paused_s)) {
+            out.visible = false;
+            return out;
+        }
+        constexpr double kFadeWindowS = 0.6;
+        const double remaining = static_cast<double>(cfg.auto_hide_paused_s) - paused_elapsed;
+        if (remaining < kFadeWindowS) {
+            alpha = static_cast<float>(std::clamp(remaining / kFadeWindowS, 0.0, 1.0));
+        }
+    }
+
+    out.visible = true;
+    out.alpha_scale = alpha;
+    out.title = snapshot.title.empty() ? "NO TRACK TITLE" : snapshot.title;
+    out.artist = snapshot.artist;
+    out.album = snapshot.album;
+    out.source_app = snapshot.source_app;
+    out.art_generation = snapshot.art_generation;
+    out.artwork = snapshot.artwork;
+
+    if (snapshot.duration_s > 0.5 && std::isfinite(snapshot.duration_s)) {
+        double pos = snapshot.position_s;
+        if (snapshot.status == MediaPlaybackStatus::playing) {
+            const double dt = std::max(0.0, now_steady_s - snapshot.timeline_updated_steady_s);
+            const double rate = std::clamp(snapshot.playback_rate, 0.25, 4.0);
+            pos += dt * rate;
+        }
+        pos = std::clamp(pos, 0.0, snapshot.duration_s);
+        out.has_duration = true;
+        out.progress = static_cast<float>(pos / snapshot.duration_s);
+        out.elapsed_text = format_media_time(pos);
+        out.duration_text = format_media_time(snapshot.duration_s);
+    }
+
+    if (cfg.visualizer) {
+        out.show_visualizer = true;
+        out.visualizer_bar_count = std::clamp(cfg.visualizer_bars, 8, static_cast<int>(AudioSpectrumSnapshot::kMaxBands));
+        if (spectrum && spectrum->band_count > 0) {
+            out.visualizer_bar_count = std::clamp(spectrum->band_count, 8, static_cast<int>(AudioSpectrumSnapshot::kMaxBands));
+            out.visualizer_bands = spectrum->bands;
+            out.visualizer_peaks = spectrum->peaks;
+        }
+    }
+
+    return out;
+}
+
 } // namespace hud

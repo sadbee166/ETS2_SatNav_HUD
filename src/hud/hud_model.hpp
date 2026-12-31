@@ -86,6 +86,30 @@ struct DynamicsNavState {
     float brightness = 1.0f;          // modulated subtly by dashboard backlight
 };
 
+struct MediaPanelState {
+    bool visible = false;
+    float alpha_scale = 1.0f;
+    MediaPanelLayout layout = MediaPanelLayout::portrait;
+    MediaPlaybackStatus status = MediaPlaybackStatus::closed;
+    std::string title;
+    std::string artist;
+    std::string album;
+    std::string source_app;
+    bool has_duration = false;
+    float progress = 0.0f;
+    std::string elapsed_text;
+    std::string duration_text;
+    bool show_cover_art = true;
+    float cover_art_brightness = 0.85f;
+    double time_sec = 0.0;
+    std::uint64_t art_generation = 0;
+    std::shared_ptr<const MediaArtwork> artwork;
+    bool show_visualizer = false;
+    int visualizer_bar_count = 0;
+    std::array<float, AudioSpectrumSnapshot::kMaxBands> visualizer_bands{};
+    std::array<float, AudioSpectrumSnapshot::kMaxBands> visualizer_peaks{};
+};
+
 struct HudFrameState {
     bool active = true;
     HudVisibility visibility{};
@@ -100,8 +124,14 @@ struct HudFrameState {
 std::string format_gear(std::int32_t displayed_gear);
 std::string format_nav_distance(float meters);
 std::string format_nav_eta(float seconds);
+std::string format_media_time(double seconds);
 float wrap_heading_deg(float deg);
 
 HudFrameState build_hud_state(const TelemetrySnapshot& telemetry, double time_sec);
+MediaPanelState build_media_panel_state(const MediaSnapshot& snapshot,
+                                        const MediaPanelConfig& cfg,
+                                        double now_steady_s,
+                                        float hud_brightness,
+                                        const AudioSpectrumSnapshot* spectrum = nullptr);
 
 } // namespace hud

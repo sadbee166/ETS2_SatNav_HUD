@@ -16,15 +16,14 @@ ETS2 SatNav HUD 为《欧洲卡车模拟 2》提供贴合道路的导航轨迹�
 ## 安装
 
 1. 退出 ETS2，将发布版 ZIP 解压到任意文件夹。如尚未安装 .NET 10 运行时，请先安装，以便预处理地图。
-2. 在 PowerShell 中运行 `Install.ps1`，按提示输入 ETS2 游戏安装目录。
-3. 如需使用随附配置，将 `ets2_satnav.ini` 复制到 `文档\Euro Truck Simulator 2\`。升级时请保留自己的配置。
-4. 启动 ETS2，在 MOD 管理器中启用 **ETS2 SatNav Driving Trace**，进入驾驶员视角并设置导航目的地。
+2. 在 PowerShell 中运行 `Install.ps1`，按提示输入 ETS2 游戏安装目录。若游戏安装目录下的 `bin\win_x64\`（即 `eurotrucks2.exe` 所在目录）尚无 `ets2_satnav.ini`，安装程序会自动复制随附配置；升级时会保留现有配置。
+3. 启动 ETS2，在 MOD 管理器中启用 **ETS2 SatNav Driving Trace**，进入驾驶员视角并设置导航目的地。
 
 安装程序会根据本机游戏和 DLC 生成导航缓存。正常游戏时仅需运行 ETS2。游戏、地图或 DLC 更新后，请重新安装以刷新缓存。
 
 ## HUD 显示
 
-编辑 `文档\Euro Truck Simulator 2\ets2_satnav.ini` 可单独控制各项显示内容，无需退出游戏即可重新加载配置。`1` 表示显示，`0` 表示隐藏。
+编辑 ETS2 安装目录下的 `bin\win_x64\ets2_satnav.ini`（与 `eurotrucks2.exe` 同目录）可单独控制各项显示内容，无需退出游戏即可重新加载配置。`1` 表示显示，`0` 表示隐藏。
 
 ```ini
 [hud]
@@ -54,7 +53,7 @@ show_combiner_brackets = 1
 
 ## 导航轨迹
 
-编辑 `文档\Euro Truck Simulator 2\ets2_satnav.ini`。插件会在加载时补全缺失设置，并在驾驶过程中检测配置变更。
+编辑 ETS2 安装目录下的 `bin\win_x64\ets2_satnav.ini`。插件会在加载时补全缺失设置，并在驾驶过程中检测配置变更。
 
 ```ini
 [driving_line]
@@ -116,7 +115,7 @@ python -m pip install numpy Pillow
 
 日志位于用户文档目录下的 `Euro Truck Simulator 2/ets2_satnav.log`。若导航轨迹未显示，请确认 MOD 已启用、已设置导航目的地且安装的 SDK 与游戏版本匹配。更多排查及安装校验方法请参阅[部署文档](DEPLOYMENT.md)（英文）。
 
-卸载时先退出游戏，从游戏目录的 `bin/win_x64/plugins` 中删除 `ets2_satnav.dll` 和 `satnav/navigation.bin`，并在 MOD 管理器中停用及删除游戏 MOD 目录内的 `ets2_satnav.scs`。已有的 ETS2LA SDK 可以继续供其他 MOD 使用。
+卸载时先退出游戏，从游戏目录的 `bin/win_x64/plugins` 中删除 `ets2_satnav.dll` 和 `satnav/navigation.bin`，删除 `bin/win_x64/ets2_satnav.ini`，并在 MOD 管理器中停用及删除游戏 MOD 目录内的 `ets2_satnav.scs`。已有的 ETS2LA SDK 可以继续供其他 MOD 使用。
 
 ## 致谢
 

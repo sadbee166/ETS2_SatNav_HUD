@@ -57,7 +57,7 @@ endif()
 
 option(SATNAV_BUILD_HUD "Build aircraft-racing windscreen HUD module" ON)
 if(TARGET ets2_satnav AND NOT SATNAV_BUILD_HUD)
-    target_sources(ets2_satnav PRIVATE src/hud/hud_config.cpp)
+    target_sources(ets2_satnav PRIVATE src/hud/hud_config.cpp src/hud/windscreen_math.cpp)
     if(MSVC)
         target_compile_options(ets2_satnav PRIVATE /utf-8)
     endif()
@@ -102,12 +102,13 @@ if(SATNAV_BUILD_HUD)
             src/hud/dx11_driving_line_renderer.cpp
             src/hud/dx11_minimap_renderer.cpp
             src/hud/dx11_windscreen_renderer.cpp
+            src/hud/media_session.cpp
             src/hud/windscreen_hud.cpp
             src/hud/scs_telemetry_collector.cpp)
         target_include_directories(hud_dx11 PUBLIC
             src
             ${HUD_RENDERER_DEPS}/third_party/scs_sdk/include)
-        target_link_libraries(hud_dx11 PUBLIC hud_core imgui_hud minhook d3d11 dxgi d3dcompiler user32)
+        target_link_libraries(hud_dx11 PUBLIC hud_core imgui_hud minhook d3d11 dxgi d3dcompiler user32 windowsapp windowscodecs)
         target_compile_definitions(hud_dx11 PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 
         add_executable(hud_preview tools/hud_preview/main.cpp)

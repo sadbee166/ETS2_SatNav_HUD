@@ -132,7 +132,6 @@ void AntiFatigueController::process(std::vector<Segment>& segments, const AntiFa
     const float hard_steer_limit = std::max(kHardSteerThreshold, ct.steering_threshold);
     const bool hard_interrupt = !ct.enabled ||
                                 input.speed_mps < ct.cruise_speed_mps ||
-                                drift_active_ ||
                                 curve_ahead ||
                                 route_interrupt ||
                                 abs_steer >= hard_steer_limit;
@@ -208,7 +207,9 @@ void AntiFatigueController::process(std::vector<Segment>& segments, const AntiFa
 
     // 4. Apply drift glow and cruise transform.
     std::vector<Segment> out;
-    const std::size_t reserve_mult = (ct.mode == CruiseTransformMode::split_wing ? 2 : 1) + (ct.center_thread ? 1 : 0);
+    const std::size_t reserve_mult = (ct.mode == CruiseTransformMode::split_wing ? 2 : 1) +
+                                     (ct.center_thread ? 1 : 0) +
+                                     (drifting ? 1 : 0);
     out.reserve(segments.size() * reserve_mult);
 
     const std::int64_t stride = std::max(2, ct.condense_stride);
@@ -218,26 +219,29 @@ void AntiFatigueController::process(std::vector<Segment>& segments, const AntiFa
         Segment seg = segments[i];
         const float distance = seg.center_distance_m;
         const bool apply_drift = drifting && distance <= config.drift_glow_distance_m && !seg.lane_change;
-        if (apply_drift) {
-            seg.drift_glow_offset_m = glow_offset;
-            seg.drift_glow_intensity = glow_intensity *
-                smoothstep(3.0f * (1.0f - distance / config.drift_glow_distance_m));
-            out.push_back(seg);
-            continue;
-        }
+        const float drift_intensity = apply_drift
+            ? glow_intensity * smoothstep(3.0f * (1.0f - distance / config.drift_glow_distance_m))
+            : 0.0f;
 
         const bool transformable = transform_visible &&
                                    seg.band != SegmentBand::yellow &&
                                    seg.band != SegmentBand::red;
-        if (!transformable) {
+        const float t = transformable ? progress_at(distance) : 0.0f;
+        if (t <= 0.001f) {
+            if (apply_drift) {
+                seg.drift_glow_offset_m = glow_offset;
+                seg.drift_glow_intensity = drift_intensity;
+            }
             out.push_back(seg);
             continue;
         }
 
-        const float t = progress_at(distance);
-        if (t <= 0.001f) {
-            out.push_back(seg);
-            continue;
+        if (apply_drift && drift_intensity > 0.0f) {
+            Segment glow = seg;
+            glow.shape = SegmentShape::drift_glow;
+            glow.drift_glow_offset_m = glow_offset;
+            glow.drift_glow_intensity = drift_intensity;
+            out.push_back(glow);
         }
 
         if (ct.center_thread && t > 0.05f) {

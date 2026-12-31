@@ -284,7 +284,7 @@ int main() {
         require(arrows.size() == 60, "breaking cruise unfolds condensed intermediates back out");
     }
 
-    // 5. Lateral offset helper and lane-drift alert (including override of cruise transform).
+    // 5. Lateral offset helper and lane-drift alert (simultaneous with cruise transform).
     const Point north[] = {{0, 0, 0}, {0, 0, -50}};
     require(std::abs(signed_lateral_offset({0.8f, 1.0f, -20.0f}, north) - 0.8f) < 0.01f,
             "offset is positive to the right of the trace regardless of truck height");
@@ -305,62 +305,124 @@ int main() {
         input.dt_seconds = 0.2f;
         segs = straight();
         controller.process(segs, input, config, 0, 1.0f);
-        require(controller.cruise_active(), "drift debounce does not interrupt cruise early");
+        require(controller.cruise_active(), "drift debounce does not interrupt cruise");
 
         segs = straight();
         controller.process(segs, input, config, 0, 1.0f);
-        require(!controller.cruise_active(), "active lane-drift alert interrupts cruise transform");
-        require(segs.front().center_distance_m == 0.5f && segs.front().band == SegmentBand::blue &&
-                segs.front().shape == SegmentShape::full,
-                "active drift alert restores full near arrows with navigation colors");
-        const float start_offset = segs.front().drift_glow_offset_m;
-        require(start_offset > 1.0f, "right drift launches the glow on the right of the trace");
+        require(controller.cruise_active(), "active lane-drift alert keeps cruise transform active");
 
+        input.dt_seconds = 0.05f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(controller.cruise_active(), "cruise stays active as drift glow sweeps in");
+        require(segs.size() > 3 &&
+                segs[0].shape == SegmentShape::drift_glow && near(segs[0].start.x, 0.0f) &&
+                segs[1].shape == SegmentShape::center_thread &&
+                segs[2].shape == SegmentShape::left_wing &&
+                near(segs[2].start.x, -config.cruise_transform.split_offset_m) &&
+                segs[3].shape == SegmentShape::right_wing &&
+                near(segs[3].start.x, config.cruise_transform.split_offset_m),
+                "simultaneous drift alert emits centered drift_glow alongside split_wing cruise pieces");
+        const float start_offset = segs[0].drift_glow_offset_m;
+        require(start_offset > 1.0f, "right drift launches the glow on the right of the trace");
+        const std::size_t drift_glow_count = static_cast<std::size_t>(std::count_if(
+            segs.begin(), segs.end(), [](const Segment& s) { return s.shape == SegmentShape::drift_glow; }));
+        require(drift_glow_count == 35, "drift glow covers only segments within drift_glow_distance_m");
+
+        // Drift glow sweeps inward and persists in hysteresis band while cruise stays active.
         input.dt_seconds = 0.3f;
         input.lateral_offset_m = 0.6f;
         segs = straight();
-        segs[1].band = SegmentBand::red;
         controller.process(segs, input, config, 0, 1.0f);
-        require(segs.front().drift_glow_offset_m > 0.0f &&
-                segs.front().drift_glow_offset_m < start_offset &&
-                segs.front().drift_glow_intensity > 0.5f,
+        require(controller.cruise_active(), "cruise stays active throughout drift alert");
+        require(segs[0].shape == SegmentShape::drift_glow &&
+                segs[0].drift_glow_offset_m > 0.0f &&
+                segs[0].drift_glow_offset_m < start_offset &&
+                segs[0].drift_glow_intensity > 0.5f,
                 "visible glow flows toward the center and persists inside the hysteresis band");
-        require(segs[1].band == SegmentBand::red && segs[1].drift_glow_intensity > 0.5f,
-                "the separate glow preserves the braking color");
-        require(segs[34].drift_glow_intensity < segs.front().drift_glow_intensity &&
-                segs.back().drift_glow_intensity == 0.0f,
-                "the glow feathers out toward the end of the alert range");
+        require(segs.back().drift_glow_intensity == 0.0f,
+                "the glow feathers out before the end of the trace");
 
+        // Unzip mode with simultaneous drift glow keeps glow centered while alternating arrows.
+        config.cruise_transform.mode = CruiseTransformMode::unzip;
+        input.dt_seconds = 0.05f;
+        segs = straight(40.0f);
+        controller.process(segs, input, config, 0, 1.0f);
+        require(controller.cruise_active() &&
+                segs[0].shape == SegmentShape::drift_glow && near(segs[0].start.x, 0.0f) &&
+                segs[1].shape == SegmentShape::center_thread &&
+                segs[2].shape == SegmentShape::full &&
+                near(segs[2].start.x, -config.cruise_transform.split_offset_m),
+                "unzip renders centered drift_glow alongside alternating offset arrows");
+
+        // Condense mode with simultaneous drift glow keeps all drift_glow segments even when intermediates tuck.
+        config.cruise_transform.mode = CruiseTransformMode::condense;
+        config.cruise_transform.center_thread = false;
+        input.dt_seconds = 0.05f;
+        segs = straight(60.0f);
+        controller.process(segs, input, config, 0, 1.0f);
+        std::size_t condense_glow = 0, condense_arrows = 0;
+        for (const auto& s : segs) {
+            if (s.shape == SegmentShape::drift_glow) ++condense_glow;
+            else if (s.shape == SegmentShape::full) ++condense_arrows;
+        }
+        require(controller.cruise_active() && condense_glow == 35 && condense_arrows == 10,
+                "condense retains continuous drift_glow segments even for tucked intermediates");
+        config.cruise_transform.mode = CruiseTransformMode::split_wing;
+        config.cruise_transform.center_thread = true;
+
+        // Recentering fades out drift glow while keeping cruise active.
         input.lateral_offset_m = 0.4f;
         input.dt_seconds = 0.1f;
         segs = straight();
         controller.process(segs, input, config, 0, 1.0f);
-        require(segs.front().drift_glow_intensity > 0.0f && segs.front().drift_glow_intensity < 1.0f,
-                "the glow fades out upon recentering");
+        require(controller.cruise_active() &&
+                segs[0].shape == SegmentShape::drift_glow &&
+                segs[0].drift_glow_intensity > 0.0f && segs[0].drift_glow_intensity < 1.0f,
+                "the glow fades out upon recentering while cruise remains active");
         input.dt_seconds = 0.3f;
         segs = straight();
         controller.process(segs, input, config, 0, 1.0f);
-        require(segs.front().drift_glow_intensity == 0.0f, "release leaves no glow on the trace");
+        require(controller.cruise_active() && segs[0].shape == SegmentShape::center_thread &&
+                segs[0].drift_glow_intensity == 0.0f,
+                "release leaves no glow on the trace while keeping cruise active");
 
+        // Left drift and non-cruise (braking segment) glow preservation.
         input.lateral_offset_m = -0.9f;
         input.dt_seconds = 1.0f;
         segs = straight();
+        segs[1].band = SegmentBand::red;
         controller.process(segs, input, config, 0, 1.0f);
-        require(segs.front().drift_glow_offset_m < -1.0f, "left drift launches on the left of the trace");
+        input.dt_seconds = 0.2f;
+        segs = straight();
+        segs[1].band = SegmentBand::red;
+        controller.process(segs, input, config, 0, 1.0f);
+        require(!controller.cruise_active(), "upcoming red braking segment still interrupts cruise");
+        bool saw_red_drift = false;
+        for (const auto& s : segs) {
+            if (s.band == SegmentBand::red && s.shape == SegmentShape::full) {
+                saw_red_drift = s.drift_glow_offset_m < -1.0f && s.drift_glow_intensity > 0.5f;
+            }
+        }
+        require(saw_red_drift, "left drift glow preserves braking color on untransformed red segments");
+
         for (int i = 0; i < 3; ++i) {
             input.blinker_left = i == 0;
             input.blinker_right = i == 1;
             input.has_active_lane_change = i == 2;
             segs = straight();
             controller.process(segs, input, config, 0, 1.0f);
-            require(segs.front().drift_glow_intensity == 0.0f,
-                    "either signal or a planned lane change suppresses drift warnings");
+            require(std::none_of(segs.begin(), segs.end(), [](const Segment& s) {
+                return s.drift_glow_intensity > 0.0f;
+            }), "either signal or a planned lane change suppresses drift warnings");
         }
         input.has_active_lane_change = false;
         config.lane_drift_alert = false;
         segs = straight();
         controller.process(segs, input, config, 0, 1.0f);
-        require(segs.front().drift_glow_intensity == 0.0f, "drift alert can be independently disabled");
+        require(std::none_of(segs.begin(), segs.end(), [](const Segment& s) {
+            return s.drift_glow_intensity > 0.0f;
+        }), "drift alert can be independently disabled");
 
         config.enabled = false;
         segs = straight();

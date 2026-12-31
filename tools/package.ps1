@@ -44,10 +44,12 @@ ETS2 SatNav Driving Trace 0.4 — Windows x64, ETS2 1.62.4.2
 
 Only ETS2 needs to run during normal gameplay. The plugin will reconstruct and render the
 SatNav route ahead of the truck. Reinstall after official map/DLC changes to rebuild the cache.
+Config: bin/win_x64/ets2_satnav.ini (copied automatically if missing)
 Log: Documents/Euro Truck Simulator 2/ets2_satnav.log
 
-Removal: exit ETS2, remove bin/win_x64/plugins/ets2_satnav.dll and
-bin/win_x64/plugins/satnav/navigation.bin, and deactivate/remove ets2_satnav.scs from the mod folder.
+Removal: exit ETS2, remove bin/win_x64/plugins/ets2_satnav.dll,
+bin/win_x64/plugins/satnav/navigation.bin, and bin/win_x64/ets2_satnav.ini, and
+deactivate/remove ets2_satnav.scs from the mod folder.
 The shared ETS2LA game-side SDK may be used by other mods.
 
 This is the driver-seat prototype. Source and third-party notices are maintained in the

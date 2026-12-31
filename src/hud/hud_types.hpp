@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace hud {
@@ -160,6 +161,73 @@ struct HudPalette {
     RgbColor shadow{4, 14, 10};         // #040E0A
     RgbColor glass_fill{6, 22, 16};     // #061610
     bool operator==(const HudPalette&) const = default;
+};
+
+enum class MediaPanelLayout : std::uint8_t {
+    portrait,
+    landscape
+};
+
+enum class MediaPanelSide : std::uint8_t {
+    right,
+    left
+};
+
+enum class MediaPlaybackStatus : std::uint8_t {
+    closed,
+    opened,
+    changing,
+    stopped,
+    playing,
+    paused
+};
+
+struct MediaPanelConfig {
+    bool enabled = true;
+    MediaPanelLayout layout = MediaPanelLayout::portrait;
+    MediaPanelSide side = MediaPanelSide::right;
+    float scale = 1.0f;
+    float gap_m = 0.025f;
+    float offset_y_m = 0.0f;
+    float yaw_deg = 22.0f;
+    float opacity = 0.90f;
+    bool show_cover_art = true;
+    float cover_art_brightness = 0.85f;
+    float auto_hide_paused_s = 5.0f;
+    bool visualizer = true;
+    int visualizer_bars = 16;
+    float visualizer_sensitivity = 1.0f;
+    float visualizer_decay = 0.85f;
+    bool operator==(const MediaPanelConfig&) const = default;
+};
+
+struct AudioSpectrumSnapshot {
+    static constexpr std::size_t kMaxBands = 32;
+    int band_count = 0;
+    std::array<float, kMaxBands> bands{};
+    std::array<float, kMaxBands> peaks{};
+};
+
+struct MediaArtwork {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::vector<std::uint8_t> rgba;
+};
+
+struct MediaSnapshot {
+    bool has_session = false;
+    MediaPlaybackStatus status = MediaPlaybackStatus::closed;
+    std::string title;
+    std::string artist;
+    std::string album;
+    std::string source_app;
+    double duration_s = 0.0;
+    double position_s = 0.0;
+    double timeline_updated_steady_s = 0.0;
+    double playback_rate = 1.0;
+    double status_changed_steady_s = 0.0;
+    std::uint64_t art_generation = 0;
+    std::shared_ptr<const MediaArtwork> artwork;
 };
 
 } // namespace hud

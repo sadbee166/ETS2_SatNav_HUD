@@ -867,6 +867,157 @@ void test_world_pass_gate() {
     CHECK(gate.claim(&world_color, &world_depth, true));
 }
 
+void test_media_wing_geometry_and_model() {
+    // 1. Wing mount geometry: right side hinges at main right edge + gap and rotates toward driver (+Z, -X normal).
+    hud::HudConfig cfg{};
+    cfg.scale = 2.0f;
+    cfg.yaw_deg = 0.0f;
+    cfg.pitch_deg = 0.0f;
+    cfg.media.side = hud::MediaPanelSide::right;
+    cfg.media.layout = hud::MediaPanelLayout::portrait;
+    cfg.media.gap_m = 0.03f;
+    cfg.media.yaw_deg = 25.0f;
+
+    const auto main_m = cfg.to_mount();
+    const auto wing_r = cfg.to_media_mount();
+    CHECK(wing_r.yaw_rad < 0.0f); // Negative yaw turns right wing inward toward driver.
+    const hud::Quat q_r = hud::quat_from_euler_yxz(wing_r.yaw_rad, wing_r.pitch_rake_rad, 0.0f);
+    // Inner (-X) edge of right wing must sit exactly at main content edge (0.81 * half_w) + gap_m.
+    const hud::Vec3 inner_r = hud::rotate_vec(q_r, {-wing_r.width_m * 0.5f, 0.0f, 0.0f});
+    const float inner_r_x = wing_r.head_relative_offset.x + inner_r.x;
+    const float inner_r_z = wing_r.head_relative_offset.z + inner_r.z;
+    CHECK(near(inner_r_x, main_m.head_relative_offset.x + main_m.width_m * 0.5f * 0.81f + cfg.media.gap_m, 1e-4f));
+    CHECK(near(inner_r_z, main_m.head_relative_offset.z, 1e-4f));
+    // Outer (+X) edge must be closer to driver (larger Z) than the hinge.
+    const hud::Vec3 outer_r = hud::rotate_vec(q_r, {wing_r.width_m * 0.5f, 0.0f, 0.0f});
+    CHECK(wing_r.head_relative_offset.z + outer_r.z > main_m.head_relative_offset.z + 0.01f);
+    // Normal (+Z in local frame) must point left (-X) and toward driver (+Z).
+    const hud::Vec3 normal_r = hud::rotate_vec(q_r, {0.0f, 0.0f, 1.0f});
+    CHECK(normal_r.x < -0.3f && normal_r.z > 0.8f);
+
+    // Left side mirrors cleanly with positive yaw and +X inward normal.
+    cfg.media.side = hud::MediaPanelSide::left;
+    cfg.media.layout = hud::MediaPanelLayout::landscape;
+    const auto wing_l = cfg.to_media_mount();
+    CHECK(wing_l.yaw_rad > 0.0f);
+    CHECK(wing_l.width_m > wing_l.height_m); // Landscape aspect
+    const hud::Quat q_l = hud::quat_from_euler_yxz(wing_l.yaw_rad, wing_l.pitch_rake_rad, 0.0f);
+    const hud::Vec3 normal_l = hud::rotate_vec(q_l, {0.0f, 0.0f, 1.0f});
+    CHECK(normal_l.x > 0.3f && normal_l.z > 0.8f);
+
+    // 2. Media panel model: time formatting, timeline interpolation, auto-hide & night brightness.
+    CHECK(hud::format_media_time(0.0) == "0:00");
+    CHECK(hud::format_media_time(125.0) == "2:05");
+    CHECK(hud::format_media_time(3661.0) == "1:01:01");
+
+    hud::MediaSnapshot snap{};
+    snap.has_session = true;
+    snap.status = hud::MediaPlaybackStatus::playing;
+    snap.title = "Track";
+    snap.artist = "Artist";
+    snap.duration_s = 200.0;
+    snap.position_s = 50.0;
+    snap.timeline_updated_steady_s = 10.0;
+    snap.playback_rate = 1.0;
+
+    hud::MediaPanelConfig mcfg{};
+    mcfg.cover_art_brightness = 0.80f;
+    mcfg.auto_hide_paused_s = 5.0f;
+
+    const auto playing_state = hud::build_media_panel_state(snap, mcfg, 35.0, 0.75f);
+    CHECK(playing_state.visible);
+    CHECK(playing_state.has_duration);
+    CHECK(near(playing_state.progress, 75.0f / 200.0f, 1e-3f));
+    CHECK(playing_state.elapsed_text == "1:15");
+    CHECK(playing_state.duration_text == "3:20");
+    CHECK(near(playing_state.cover_art_brightness, 0.60f, 1e-3f)); // 0.80 * 0.75 night dimming
+
+    // Paused auto-hide: visible at 2s, fading at 4.7s, hidden at 5.1s.
+    snap.status = hud::MediaPlaybackStatus::paused;
+    snap.status_changed_steady_s = 100.0;
+    const auto p_vis = hud::build_media_panel_state(snap, mcfg, 102.0, 1.0f);
+    CHECK(p_vis.visible && near(p_vis.alpha_scale, 1.0f, 1e-3f));
+    const auto p_fade = hud::build_media_panel_state(snap, mcfg, 104.7, 1.0f);
+    CHECK(p_fade.visible && p_fade.alpha_scale > 0.1f && p_fade.alpha_scale < 0.9f);
+    const auto p_hid = hud::build_media_panel_state(snap, mcfg, 105.1, 1.0f);
+    CHECK(!p_hid.visible);
+
+    // auto_hide_paused_s = 0 keeps paused panel visible indefinitely.
+    mcfg.auto_hide_paused_s = 0.0f;
+    const auto p_stay = hud::build_media_panel_state(snap, mcfg, 999.0, 1.0f);
+    CHECK(p_stay.visible && near(p_stay.alpha_scale, 1.0f, 1e-3f));
+
+    // Spectrum propagation into MediaPanelState.
+    hud::AudioSpectrumSnapshot spec{};
+    spec.band_count = 20;
+    spec.bands[3] = 0.72f;
+    spec.peaks[3] = 0.91f;
+    mcfg.visualizer = true;
+    const auto with_viz = hud::build_media_panel_state(snap, mcfg, 999.0, 1.0f, &spec);
+    CHECK(with_viz.show_visualizer);
+    CHECK(with_viz.visualizer_bar_count == 20);
+    CHECK(near(with_viz.visualizer_bands[3], 0.72f));
+    CHECK(near(with_viz.visualizer_peaks[3], 0.91f));
+    mcfg.visualizer = false;
+    const auto no_viz = hud::build_media_panel_state(snap, mcfg, 999.0, 1.0f, &spec);
+    CHECK(!no_viz.show_visualizer);
+}
+
+void test_media_config_roundtrip() {
+    std::string report;
+    const auto parsed = hud::parse_hud_config(
+        "[hud.media]\n"
+        "enabled = 1\n"
+        "layout = landscape\n"
+        "side = left\n"
+        "scale = 1.25\n"
+        "gap_m = 0.045\n"
+        "offset_y_m = -0.080\n"
+        "yaw_deg = 30.0\n"
+        "opacity = 0.80\n"
+        "show_cover_art = 0\n"
+        "cover_art_brightness = 0.70\n"
+        "auto_hide_paused_s = 12.5\n"
+        "visualizer = 0\n"
+        "visualizer_bars = 24\n"
+        "visualizer_sensitivity = 1.75\n"
+        "visualizer_decay = 0.92\n",
+        &report);
+    CHECK(report.empty());
+    CHECK(parsed.media.enabled);
+    CHECK(parsed.media.layout == hud::MediaPanelLayout::landscape);
+    CHECK(parsed.media.side == hud::MediaPanelSide::left);
+    CHECK(near(parsed.media.scale, 1.25f));
+    CHECK(near(parsed.media.gap_m, 0.045f));
+    CHECK(near(parsed.media.offset_y_m, -0.080f));
+    CHECK(near(parsed.media.yaw_deg, 30.0f));
+    CHECK(near(parsed.media.opacity, 0.80f));
+    CHECK(!parsed.media.show_cover_art);
+    CHECK(near(parsed.media.cover_art_brightness, 0.70f));
+    CHECK(near(parsed.media.auto_hide_paused_s, 12.5f));
+    CHECK(!parsed.media.visualizer);
+    CHECK(parsed.media.visualizer_bars == 24);
+    CHECK(near(parsed.media.visualizer_sensitivity, 1.75f));
+    CHECK(near(parsed.media.visualizer_decay, 0.92f));
+
+    const std::string formatted = hud::format_hud_config(parsed);
+    const auto roundtrip = hud::parse_hud_config(formatted, &report);
+    CHECK(report.empty());
+    CHECK(roundtrip.media == parsed.media);
+
+    // Out-of-range clamping.
+    const auto clamped = hud::parse_hud_config(
+        "[hud.media]\nscale = 9.0\nyaw_deg = 120.0\ncover_art_brightness = 0.01\nauto_hide_paused_s = -5.0\n"
+        "visualizer_bars = 100\nvisualizer_sensitivity = 10.0\nvisualizer_decay = 0.01\n");
+    CHECK(near(clamped.media.scale, 2.50f));
+    CHECK(near(clamped.media.yaw_deg, 60.0f));
+    CHECK(near(clamped.media.cover_art_brightness, 0.10f));
+    CHECK(near(clamped.media.auto_hide_paused_s, 0.0f));
+    CHECK(clamped.media.visualizer_bars == 32);
+    CHECK(near(clamped.media.visualizer_sensitivity, 4.00f));
+    CHECK(near(clamped.media.visualizer_decay, 0.10f));
+}
+
 } // namespace
 
 int main() {
@@ -898,6 +1049,8 @@ int main() {
     test_hud_config_parse_and_roundtrip();
     test_hud_config_projection_scaling_and_offset();
     test_hud_config_color_palette();
+    test_media_wing_geometry_and_model();
+    test_media_config_roundtrip();
 
     if (failures != 0) {
         std::cerr << failures << " HUD test assertion(s) failed.\n";

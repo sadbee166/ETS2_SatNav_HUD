@@ -19,6 +19,7 @@
 #include "hud/minimap.hpp"
 #include "hud/hud_config.hpp"
 #include "hud/hud_model.hpp"
+#include "hud/media_session.hpp"
 #include "hud/windscreen_math.hpp"
 
 namespace {
@@ -398,6 +399,44 @@ int main(int argc, char** argv) {
     const auto start = std::chrono::steady_clock::now();
     int frame_count = 0;
     hud::WindscreenProjector projector;
+    hud::MediaSessionMonitor media_monitor;
+    media_monitor.start();
+
+    // Sample track used in preview when no Windows media session is active.
+    hud::MediaSnapshot sample_media{};
+    sample_media.has_session = true;
+    sample_media.status = hud::MediaPlaybackStatus::playing;
+    sample_media.title = "Nightcall — 午夜公路";
+    sample_media.artist = "Kavinsky";
+    sample_media.album = "OutRun (2013)";
+    sample_media.source_app = "Spotify";
+    sample_media.duration_s = 258.0;
+    sample_media.position_s = 84.0;
+    sample_media.timeline_updated_steady_s = hud::MediaSessionMonitor::steady_now_s();
+    sample_media.playback_rate = 1.0;
+    sample_media.art_generation = 1;
+    {
+        auto art = std::make_shared<hud::MediaArtwork>();
+        art->width = 128;
+        art->height = 128;
+        art->rgba.resize(128u * 128u * 4u);
+        for (std::uint32_t y = 0; y < 128; ++y) {
+            for (std::uint32_t x = 0; x < 128; ++x) {
+                const float u = static_cast<float>(x) / 127.0f;
+                const float v = static_cast<float>(y) / 127.0f;
+                const float dx = u - 0.5f;
+                const float dy = v - 0.42f;
+                const float dist = std::sqrt(dx * dx + dy * dy);
+                const bool sun = dist < 0.28f;
+                const std::size_t idx = (static_cast<std::size_t>(y) * 128u + x) * 4u;
+                art->rgba[idx + 0] = static_cast<std::uint8_t>(sun ? 255 : (24 + 90 * (1.0f - v)));
+                art->rgba[idx + 1] = static_cast<std::uint8_t>(sun ? (190 - 110 * v) : (20 + 60 * u));
+                art->rgba[idx + 2] = static_cast<std::uint8_t>(sun ? 85 : (70 + 130 * (1.0f - v)));
+                art->rgba[idx + 3] = 255;
+            }
+        }
+        sample_media.artwork = std::move(art);
+    }
 
     while (!g_app.quit) {
         MSG msg{};
@@ -449,6 +488,24 @@ int main(int argc, char** argv) {
         }();
         frame.minimap = junction;
         const auto quad = projector.project(telemetry, camera, mount);
+        const double now_media_s = hud::MediaSessionMonitor::steady_now_s();
+        hud::MediaSnapshot live_media = media_monitor.snapshot();
+        const hud::MediaSnapshot& active_media = live_media.has_session ? live_media : sample_media;
+        const auto media_state = hud::build_media_panel_state(
+            active_media, g_app.hud_config.media, now_media_s, frame.dynamics.brightness);
+        hud::ProjectedQuad media_quad{};
+        hud::MediaWingRenderInput media_wing{};
+        const hud::MediaWingRenderInput* media_wing_ptr = nullptr;
+        if (media_state.visible) {
+            const auto media_mount = g_app.hud_config.to_media_mount();
+            media_quad = projector.project(telemetry, camera, media_mount);
+            if (media_quad.visible) {
+                media_wing.state = &media_state;
+                media_wing.cpu_quad = &media_quad;
+                media_wing.opacity = g_app.hud_config.media.opacity;
+                media_wing_ptr = &media_wing;
+            }
+        }
 
         // Dark twilight cabin-windscreen backdrop
         const float bg[4] = {0.045f, 0.062f, 0.090f, 1.0f};
@@ -459,8 +516,9 @@ int main(int argc, char** argv) {
         if (g_app.hud_config.enabled && frame.active && quad.visible &&
             !renderer.render_to_swapchain(swap_chain.Get(), frame, quad, mount.opacity, &err,
                                           nullptr, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
-                                          g_app.hud_config.palette)) {
+                                          g_app.hud_config.palette, media_wing_ptr)) {
             std::cerr << "Renderer draw failed: " << err << "\n";
+            media_monitor.stop();
             return 1;
         }
 
@@ -468,6 +526,7 @@ int main(int argc, char** argv) {
             Microsoft::WRL::ComPtr<ID3D11Texture2D> bb;
             swap_chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(bb.GetAddressOf()));
             const bool saved = bb && save_backbuffer_bmp(device.Get(), context.Get(), bb.Get(), screenshot_path);
+            media_monitor.stop();
             renderer.shutdown();
             DestroyWindow(hwnd);
             return saved ? 0 : 1;
@@ -477,6 +536,7 @@ int main(int argc, char** argv) {
         ++frame_count;
     }
 
+    media_monitor.stop();
     renderer.shutdown();
     DestroyWindow(hwnd);
     UnregisterClassW(wc.lpszClassName, wc.hInstance);

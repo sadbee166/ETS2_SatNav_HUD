@@ -20,6 +20,7 @@
 #include "hud/dx11_cab_capture.hpp"
 #include "hud/dx11_driving_line_renderer.hpp"
 #include "hud/hud_model.hpp"
+#include "hud/media_session.hpp"
 #include "hud/windscreen_math.hpp"
 
 namespace hud {
@@ -70,11 +71,15 @@ WindscreenMount g_mount{};
 HudPalette g_palette{};
 HudVisibility g_visibility{};
 std::shared_ptr<const DrivingLineFrame> g_driving_line;
+MediaPanelConfig g_media_config{};
+AudioSpectrumSnapshot g_audio_spectrum{};
+float g_hud_scale = 1.0f;
 CameraPropsReader g_present_camera_reader;
 WindscreenProjector g_projector;
 Dx11CabCapture g_native_cab;
 Dx11WindscreenRenderer g_renderer;
 Dx11DrivingLineRenderer g_world_renderer;
+MediaSessionMonitor g_media_monitor;
 std::string g_render_error;
 
 ProjectedQuad g_last_quad{};
@@ -87,8 +92,11 @@ struct PendingHudDraw {
     TelemetrySnapshot telemetry{};
     CameraSnapshot camera{};
     WindscreenMount mount{};
+    WindscreenMount media_mount{};
     HudPalette palette{};
     HudFrameState frame{};
+    MediaPanelState media_frame{};
+    float media_opacity = 0.90f;
     bool draw_hud = false;
     bool has_gpu_cab = false;
     ID3D11ShaderResourceView* gpu_cab_srv = nullptr;
@@ -171,14 +179,24 @@ void record_quad_delta(const ProjectedQuad& quad) {
 }
 
 void draw_hud_locked(IDXGISwapChain* swap_chain, const PendingHudDraw& draw,
-                     const ProjectedQuad& quad, ID3D11RenderTargetView* ui_coverage_rtv,
+                     const ProjectedQuad& quad, const ProjectedQuad* media_quad,
+                     ID3D11RenderTargetView* ui_coverage_rtv,
                      DXGI_COLOR_SPACE_TYPE color_space) {
     if (g_shutting_down.load(std::memory_order_acquire) || !quad.visible) return;
     record_quad_delta(quad);
 
+    MediaWingRenderInput media_wing{};
+    const MediaWingRenderInput* media_wing_ptr = nullptr;
+    if (draw.media_frame.visible && media_quad && media_quad->visible) {
+        media_wing.state = &draw.media_frame;
+        media_wing.cpu_quad = media_quad;
+        media_wing.opacity = draw.media_opacity;
+        media_wing_ptr = &media_wing;
+    }
+
     std::string error;
     if (g_renderer.render_to_swapchain(swap_chain, draw.frame, quad, draw.mount.opacity, &error,
-                                       ui_coverage_rtv, color_space, draw.palette)) {
+                                       ui_coverage_rtv, color_space, draw.palette, media_wing_ptr)) {
         g_draw_calls.fetch_add(1, std::memory_order_relaxed);
         g_render_error.clear();
     } else if (g_render_error != error) {
@@ -201,9 +219,18 @@ void draw_hud_gpu_cab_locked(IDXGISwapChain* swap_chain, const PendingHudDraw& d
         gpu_input.proj_center_y = draw.camera.projection.m[9];
     }
 
+    MediaWingRenderInput media_wing{};
+    const MediaWingRenderInput* media_wing_ptr = nullptr;
+    if (draw.media_frame.visible) {
+        media_wing.state = &draw.media_frame;
+        media_wing.gpu_mount = draw.media_mount;
+        media_wing.opacity = draw.media_opacity;
+        media_wing_ptr = &media_wing;
+    }
+
     std::string error;
     if (g_renderer.render_to_swapchain_gpu_cab(swap_chain, draw.frame, gpu_input, draw.mount.opacity, &error,
-                                               ui_coverage_rtv, color_space, draw.palette)) {
+                                               ui_coverage_rtv, color_space, draw.palette, media_wing_ptr)) {
         g_draw_calls.fetch_add(1, std::memory_order_relaxed);
         g_render_error.clear();
     } else if (g_render_error != error) {
@@ -255,7 +282,13 @@ void __cdecl dlss_hud_overlay_callback(IDXGISwapChain* swap_chain,
                 const ProjectedQuad quad = g_projector.project_cab(draw->telemetry, cab_view_4x4, cab_clip_4x4, draw->mount);
                 g_cab_draw_calls.fetch_add(1, std::memory_order_relaxed);
                 if (quad.visible) {
-                    draw_hud_locked(swap_chain, *draw, quad, ui_coverage_rtv, color_space);
+                    ProjectedQuad media_quad{};
+                    if (draw->media_frame.visible) {
+                        media_quad = g_projector.project_cab(draw->telemetry, cab_view_4x4, cab_clip_4x4, draw->media_mount);
+                    }
+                    draw_hud_locked(swap_chain, *draw, quad,
+                                    draw->media_frame.visible ? &media_quad : nullptr,
+                                    ui_coverage_rtv, color_space);
                 }
             } else if (draw->has_gpu_cab && draw->gpu_cab_srv) {
                 g_cab_draw_calls.fetch_add(1, std::memory_order_relaxed);
@@ -263,7 +296,13 @@ void __cdecl dlss_hud_overlay_callback(IDXGISwapChain* swap_chain,
             } else if (draw->camera.valid) {
                 const ProjectedQuad quad = g_projector.project(draw->telemetry, draw->camera, draw->mount);
                 if (quad.visible) {
-                    draw_hud_locked(swap_chain, *draw, quad, ui_coverage_rtv, color_space);
+                    ProjectedQuad media_quad{};
+                    if (draw->media_frame.visible) {
+                        media_quad = g_projector.project(draw->telemetry, draw->camera, draw->media_mount);
+                    }
+                    draw_hud_locked(swap_chain, *draw, quad,
+                                    draw->media_frame.visible ? &media_quad : nullptr,
+                                    ui_coverage_rtv, color_space);
                 }
             }
         }
@@ -307,6 +346,9 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
         WindscreenMount mount;
         HudPalette palette;
         HudVisibility visibility;
+        MediaPanelConfig media_cfg;
+        AudioSpectrumSnapshot audio_spectrum;
+        float hud_scale = 1.0f;
         {
             std::lock_guard lock(g_state_mutex);
             telemetry = g_telemetry;
@@ -314,6 +356,9 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
             mount = g_mount;
             palette = g_palette;
             visibility = g_visibility;
+            media_cfg = g_media_config;
+            audio_spectrum = g_audio_spectrum;
+            hud_scale = g_hud_scale;
         }
         const bool want_hud = hud_enabled && telemetry.electric_enabled;
         if (want_hud) {
@@ -332,6 +377,16 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
                 if (want_hud) {
                     pending.frame = build_hud_state(telemetry, elapsed_seconds());
                     pending.frame.visibility = visibility;
+                    if (media_cfg.enabled) {
+                        const MediaSnapshot media_snap = g_media_monitor.snapshot();
+                        pending.media_frame = build_media_panel_state(
+                            media_snap, media_cfg, MediaSessionMonitor::steady_now_s(),
+                            pending.frame.dynamics.brightness, &audio_spectrum);
+                        if (pending.media_frame.visible) {
+                            pending.media_mount = compute_media_wing_mount(mount, media_cfg, hud_scale);
+                            pending.media_opacity = media_cfg.opacity;
+                        }
+                    }
                 }
                 pending.draw_hud = want_hud;
                 pending.has_gpu_cab = has_gpu_cab;
@@ -348,8 +403,13 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
                         } else {
                             const ProjectedQuad quad = g_projector.project(telemetry, camera, mount);
                             if (quad.visible) {
-                                draw_hud_locked(swap_chain, pending, quad, nullptr,
-                                                DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+                                ProjectedQuad media_quad{};
+                                if (pending.media_frame.visible) {
+                                    media_quad = g_projector.project(telemetry, camera, pending.media_mount);
+                                }
+                                draw_hud_locked(swap_chain, pending, quad,
+                                                pending.media_frame.visible ? &media_quad : nullptr,
+                                                nullptr, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
                             }
                         }
                     }
@@ -565,12 +625,17 @@ bool WindscreenHud::install(std::string* error) {
     }
 
     installed_ = true;
+    {
+        std::lock_guard lock(g_state_mutex);
+        if (g_media_config.enabled) g_media_monitor.start();
+    }
     return true;
 }
 
 void WindscreenHud::shutdown() {
     g_enabled.store(false, std::memory_order_release);
     g_shutting_down.store(true, std::memory_order_release);
+    g_media_monitor.stop();
     camera_reader_.close();
     g_native_cab.shutdown();
     world_capture_ready_ = false;
@@ -655,6 +720,27 @@ HudPalette WindscreenHud::palette() const {
 void WindscreenHud::set_visibility(const HudVisibility& visibility) {
     std::lock_guard lock(g_state_mutex);
     g_visibility = visibility;
+}
+
+void WindscreenHud::set_media_config(const MediaPanelConfig& media_cfg, float hud_scale) {
+    bool should_start = false;
+    bool should_stop = false;
+    {
+        std::lock_guard lock(g_state_mutex);
+        g_media_config = media_cfg;
+        g_hud_scale = hud_scale;
+        if (installed_ && !g_shutting_down.load(std::memory_order_acquire)) {
+            should_start = media_cfg.enabled;
+            should_stop = !media_cfg.enabled;
+        }
+    }
+    if (should_start) g_media_monitor.start();
+    else if (should_stop) g_media_monitor.stop();
+}
+
+void WindscreenHud::set_audio_spectrum(const AudioSpectrumSnapshot& spectrum) {
+    std::lock_guard lock(g_state_mutex);
+    g_audio_spectrum = spectrum;
 }
 
 void WindscreenHud::set_minimap(const Minimap* minimap) {

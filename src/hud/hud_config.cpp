@@ -1,4 +1,5 @@
 #include "hud/hud_config.hpp"
+#include "hud/windscreen_math.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -71,6 +72,26 @@ bool parse_cruise_mode(std::string_view v, CruiseTransformMode& out) {
     if (v == "split_wing") { out = CruiseTransformMode::split_wing; return true; }
     if (v == "unzip") { out = CruiseTransformMode::unzip; return true; }
     if (v == "condense") { out = CruiseTransformMode::condense; return true; }
+    return false;
+}
+
+const char* format_media_layout(MediaPanelLayout layout) {
+    return layout == MediaPanelLayout::landscape ? "landscape" : "portrait";
+}
+
+bool parse_media_layout(std::string_view v, MediaPanelLayout& out) {
+    if (v == "portrait") { out = MediaPanelLayout::portrait; return true; }
+    if (v == "landscape") { out = MediaPanelLayout::landscape; return true; }
+    return false;
+}
+
+const char* format_media_side(MediaPanelSide side) {
+    return side == MediaPanelSide::left ? "left" : "right";
+}
+
+bool parse_media_side(std::string_view v, MediaPanelSide& out) {
+    if (v == "right") { out = MediaPanelSide::right; return true; }
+    if (v == "left") { out = MediaPanelSide::left; return true; }
     return false;
 }
 
@@ -198,6 +219,10 @@ WindscreenMount HudConfig::to_mount() const {
     return m;
 }
 
+WindscreenMount HudConfig::to_media_mount() const {
+    return compute_media_wing_mount(to_mount(), media, scale);
+}
+
 void clamp_hud_config(HudConfig& cfg) {
     cfg.scale = std::clamp(cfg.scale, 0.25f, 3.0f);
     cfg.offset_x_m = std::clamp(cfg.offset_x_m, -1.0f, 1.0f);
@@ -206,6 +231,17 @@ void clamp_hud_config(HudConfig& cfg) {
     cfg.pitch_deg = std::clamp(cfg.pitch_deg, -45.0f, 45.0f);
     cfg.yaw_deg = std::clamp(cfg.yaw_deg, -45.0f, 45.0f);
     cfg.opacity = std::clamp(cfg.opacity, 0.0f, 1.0f);
+
+    cfg.media.scale = std::clamp(cfg.media.scale, 0.40f, 2.50f);
+    cfg.media.gap_m = std::clamp(cfg.media.gap_m, 0.0f, 0.30f);
+    cfg.media.offset_y_m = std::clamp(cfg.media.offset_y_m, -0.50f, 0.50f);
+    cfg.media.yaw_deg = std::clamp(cfg.media.yaw_deg, 0.0f, 60.0f);
+    cfg.media.opacity = std::clamp(cfg.media.opacity, 0.0f, 1.0f);
+    cfg.media.cover_art_brightness = std::clamp(cfg.media.cover_art_brightness, 0.10f, 1.50f);
+    cfg.media.auto_hide_paused_s = std::clamp(cfg.media.auto_hide_paused_s, 0.0f, 300.0f);
+    cfg.media.visualizer_bars = std::clamp(cfg.media.visualizer_bars, 8, 32);
+    cfg.media.visualizer_sensitivity = std::clamp(cfg.media.visualizer_sensitivity, 0.20f, 4.00f);
+    cfg.media.visualizer_decay = std::clamp(cfg.media.visualizer_decay, 0.10f, 0.98f);
 
     auto& ct = cfg.driving_line.anti_fatigue.cruise_transform;
     ct.cruise_speed_mps = std::clamp(ct.cruise_speed_mps, 1.0f, 100.0f);
@@ -282,10 +318,57 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "flash = " << format_hex_color(clamped.palette.flash) << "\n"
         << "shadow = " << format_hex_color(clamped.palette.shadow) << "\n"
         << "glass_fill = " << format_hex_color(clamped.palette.glass_fill) << "\n\n"
+        << "[hud.media]\n"
+        << "; Enable or disable the Windows GSMTC media playback panel (1 = on, 0 = off).\n"
+        << "; 启用或禁用 Windows 媒体播放信息面板（1 = 开，0 = 关）。\n"
+        << "enabled = " << (clamped.media.enabled ? 1 : 0) << "\n"
+        << "; Panel card layout: portrait (cover on top) | landscape (cover on left).\n"
+        << "; 面板布局模式：portrait（竖版，封面在上）| landscape（横版，封面在左）。\n"
+        << "layout = " << format_media_layout(clamped.media.layout) << "\n"
+        << "; Side of the main HUD where the panel hinges: right | left.\n"
+        << "; 面板依附在主 HUD 的哪一侧：right（右侧）| left（左侧）。\n"
+        << "side = " << format_media_side(clamped.media.side) << "\n"
+        << "; Relative size multiplier for the media wing [0.40 .. 2.50].\n"
+        << "; 媒体面板相对缩放倍率 [0.40 .. 2.50]。\n"
+        << "scale = " << std::setprecision(2) << clamped.media.scale << "\n"
+        << "; Horizontal gap between the main HUD edge and the media panel in meters [0.000 .. 0.300].\n"
+        << "; 媒体面板与主 HUD 边缘之间的水平间距，单位为米 [0.000 .. 0.300]。\n"
+        << "gap_m = " << std::setprecision(3) << clamped.media.gap_m << "\n"
+        << "; Vertical offset relative to the main HUD center in meters [-0.500 .. 0.500].\n"
+        << "; 相对于主 HUD 中心的垂直偏移，单位为米 [-0.500 .. 0.500]。\n"
+        << "offset_y_m = " << std::setprecision(3) << clamped.media.offset_y_m << "\n"
+        << "; Inward angle rotated toward the driver's seat in degrees [0.0 .. 60.0].\n"
+        << "; 朝向驾驶座向内偏转的角度，单位为度 [0.0 .. 60.0]。\n"
+        << "yaw_deg = " << std::setprecision(1) << clamped.media.yaw_deg << "\n"
+        << "; Media panel opacity [0.00 .. 1.00].\n"
+        << "; 媒体面板不透明度 [0.00 .. 1.00]。\n"
+        << "opacity = " << std::setprecision(2) << clamped.media.opacity << "\n"
+        << "; Show album cover art thumbnail (1 = on, 0 = off).\n"
+        << "; 是否显示专辑封面缩略图（1 = 开，0 = 关）。\n"
+        << "show_cover_art = " << (clamped.media.show_cover_art ? 1 : 0) << "\n"
+        << "; Cover art brightness multiplier [0.10 .. 1.50] (also dims automatically with night backlight).\n"
+        << "; 专辑封面亮度倍率 [0.10 .. 1.50]（同时随夜间仪表背光自动调暗）。\n"
+        << "cover_art_brightness = " << std::setprecision(2) << clamped.media.cover_art_brightness << "\n"
+        << "; Auto-hide delay in seconds when paused or stopped (0 = stay visible) [0.0 .. 300.0].\n"
+        << "; 暂停或停止后的自动隐藏延迟时间，单位为秒（0 = 保持显示）[0.0 .. 300.0]。\n"
+        << "auto_hide_paused_s = " << std::setprecision(1) << clamped.media.auto_hide_paused_s << "\n"
+        << "; Enable or disable the bar audio visualizer inside the media panel (1 = on, 0 = off).\n"
+        << "; 启用或禁用媒体面板内的柱状音频频谱可视化（1 = 开，0 = 关）。\n"
+        << "visualizer = " << (clamped.media.visualizer ? 1 : 0) << "\n"
+        << "; Number of frequency bars in the media visualizer [8 .. 32].\n"
+        << "; 媒体音频频谱的柱条数量 [8 .. 32]。\n"
+        << "visualizer_bars = " << clamped.media.visualizer_bars << "\n"
+        << "; Visualizer gain/sensitivity multiplier [0.20 .. 4.00].\n"
+        << "; 音频频谱灵敏度倍率 [0.20 .. 4.00]。\n"
+        << "visualizer_sensitivity = " << std::setprecision(2) << clamped.media.visualizer_sensitivity << "\n"
+        << "; Bar falloff decay factor per update [0.10 .. 0.98] (higher = slower, smoother drop).\n"
+        << "; 柱条回落衰减系数 [0.10 .. 0.98]（越高回落越平缓）。\n"
+        << "visualizer_decay = " << std::setprecision(2) << clamped.media.visualizer_decay << "\n\n"
         << "[driving_line]\n"
         << "; Renderer: native (Prism3D models) or gpu (DX11 world pass).\n"
         << "; 渲染模式：native（Prism3D 模型）或 gpu（DX11 世界渲染阶段）。\n"
         << "render_mode = " << (clamped.driving_line.render_mode == satnav::DrivingLineRenderMode::gpu ? "gpu" : "native") << "\n"
+        << std::setprecision(2)
         << "; Minimum approach distance in meters, extended to 10 seconds at speed.\n"
         << "; 最小提前引导距离，单位为米，高速行驶时延长至 10 秒行程。\n"
         << "lead_distance_m = " << clamped.driving_line.lead_distance_m << "\n"
@@ -402,7 +485,9 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     constexpr std::uint64_t kNewAudioKeysMask =
         (1ull << 30) | (1ull << 31) | (1ull << 32) | (1ull << 33) | (1ull << 34) |
         (1ull << 35) | (1ull << 36) | (1ull << 37);
+    constexpr std::uint32_t kAllMediaKeysMask = (1u << 15) - 1u;
     std::uint64_t seen_keys = 0;
+    std::uint32_t seen_media_keys = 0;
 
     bool has_primary = false;
     bool has_primary_dim = false;
@@ -480,6 +565,64 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
                 if (!valid) problems << " invalid anti-fatigue setting '" << id << "': '" << val << "';";
                 continue;
             }
+        }
+
+        if (section == "hud.media") {
+            auto& m = cfg.media;
+            auto parse_media_float = [&](std::uint32_t bit, float& target) {
+                seen_media_keys |= 1u << bit;
+                float value = 0.0f;
+                if (parse_float_strict(val, value) && std::isfinite(value)) target = value;
+                else problems << " invalid media setting '" << id << "': '" << val << "';";
+            };
+            if (key == "enabled") {
+                seen_media_keys |= 1u << 0;
+                if (!parse_bool_strict(val, m.enabled))
+                    problems << " invalid bool for '" << id << "': '" << val << "';";
+            } else if (key == "layout") {
+                seen_media_keys |= 1u << 1;
+                if (!parse_media_layout(val, m.layout))
+                    problems << " invalid layout for '" << id << "': '" << val << "';";
+            } else if (key == "side") {
+                seen_media_keys |= 1u << 2;
+                if (!parse_media_side(val, m.side))
+                    problems << " invalid side for '" << id << "': '" << val << "';";
+            } else if (key == "scale") {
+                parse_media_float(3, m.scale);
+            } else if (key == "gap_m") {
+                parse_media_float(4, m.gap_m);
+            } else if (key == "offset_y_m") {
+                parse_media_float(5, m.offset_y_m);
+            } else if (key == "yaw_deg") {
+                parse_media_float(6, m.yaw_deg);
+            } else if (key == "opacity") {
+                parse_media_float(7, m.opacity);
+            } else if (key == "show_cover_art") {
+                seen_media_keys |= 1u << 8;
+                if (!parse_bool_strict(val, m.show_cover_art))
+                    problems << " invalid bool for '" << id << "': '" << val << "';";
+            } else if (key == "cover_art_brightness") {
+                parse_media_float(9, m.cover_art_brightness);
+            } else if (key == "auto_hide_paused_s") {
+                parse_media_float(10, m.auto_hide_paused_s);
+            } else if (key == "visualizer") {
+                seen_media_keys |= 1u << 11;
+                if (!parse_bool_strict(val, m.visualizer))
+                    problems << " invalid bool for '" << id << "': '" << val << "';";
+            } else if (key == "visualizer_bars") {
+                seen_media_keys |= 1u << 12;
+                int bars = 0;
+                const auto res = std::from_chars(val.data(), val.data() + val.size(), bars);
+                if (res.ec == std::errc{} && res.ptr == val.data() + val.size()) m.visualizer_bars = bars;
+                else problems << " invalid integer for '" << id << "': '" << val << "';";
+            } else if (key == "visualizer_sensitivity") {
+                parse_media_float(13, m.visualizer_sensitivity);
+            } else if (key == "visualizer_decay") {
+                parse_media_float(14, m.visualizer_decay);
+            } else {
+                problems << " unknown setting '" << id << "';";
+            }
+            continue;
         }
 
         if (section == "cruise_transform") {
@@ -755,7 +898,9 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     if (!has_drift_glow_distance && legacy_drift_distance > 0.0f)
         cfg.driving_line.anti_fatigue.drift_glow_distance_m = legacy_drift_distance;
     clamp_hud_config(cfg);
-    if (has_missing_keys) *has_missing_keys = (seen_keys != kAllKnownKeysMask);
+    if (has_missing_keys) {
+        *has_missing_keys = (seen_keys != kAllKnownKeysMask) || (seen_media_keys != kAllMediaKeysMask);
+    }
     if (report) {
         const std::string p = problems.str();
         if (!p.empty()) *report = "ignored:" + p;

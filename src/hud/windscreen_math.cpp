@@ -1,6 +1,8 @@
 #include "hud/windscreen_math.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace hud {
 
@@ -298,6 +300,52 @@ ProjectedQuad WindscreenProjector::project_cab(const TelemetrySnapshot& telemetr
     }
     out.visible = !(max_x < -1.25f || min_x > 1.25f || max_y < -1.25f || min_y > 1.25f);
     return out;
+}
+
+WindscreenMount compute_media_wing_mount(const WindscreenMount& main_mount,
+                                         const MediaPanelConfig& media_cfg,
+                                         float hud_scale) {
+    constexpr float kDegToRad = std::numbers::pi_v<float> / 180.0f;
+    const float combined_scale = std::max(0.1f, hud_scale * media_cfg.scale);
+
+    // Base physical dimensions at combined_scale = 1.0, matching the offscreen
+    // canvas aspect ratios (360x440 portrait, 460x184 landscape).
+    float width_m = 0.145f * combined_scale;
+    float height_m = 0.177f * combined_scale;
+    if (media_cfg.layout == MediaPanelLayout::landscape) {
+        width_m = 0.235f * combined_scale;
+        height_m = 0.094f * combined_scale;
+    }
+
+    const float side_sign = (media_cfg.side == MediaPanelSide::right) ? 1.0f : -1.0f;
+    const Quat main_rot = quat_from_euler_yxz(main_mount.yaw_rad, main_mount.pitch_rake_rad, 0.0f);
+
+    // The drawn HUD symbology (including top shift LEDs) spans ~81% of the 1280x720
+    // canvas half-width. Hinge just outside the visible content edge.
+    constexpr float kMainContentHalfWidthFrac = 0.81f;
+    const Vec3 hinge_local{
+        side_sign * (main_mount.width_m * 0.5f * kMainContentHalfWidthFrac + media_cfg.gap_m),
+        media_cfg.offset_y_m,
+        0.0f
+    };
+    const Vec3 hinge = vec_add(main_mount.head_relative_offset, rotate_vec(main_rot, hinge_local));
+
+    // Rotate inward toward the driver's seat (+Z is toward driver, +X is right):
+    // Right wing uses negative yaw so its outer (+X) edge swings toward +Z.
+    // Left wing uses positive yaw so its outer (-X) edge swings toward +Z.
+    const float wing_yaw_rad = main_mount.yaw_rad - side_sign * (media_cfg.yaw_deg * kDegToRad);
+    const Quat wing_rot = quat_from_euler_yxz(wing_yaw_rad, main_mount.pitch_rake_rad, 0.0f);
+
+    const Vec3 center = vec_add(hinge, rotate_vec(wing_rot, {side_sign * width_m * 0.5f, 0.0f, 0.0f}));
+
+    WindscreenMount wing{};
+    wing.head_relative_offset = center;
+    wing.width_m = width_m;
+    wing.height_m = height_m;
+    wing.pitch_rake_rad = main_mount.pitch_rake_rad;
+    wing.yaw_rad = wing_yaw_rad;
+    wing.opacity = media_cfg.opacity;
+    return wing;
 }
 
 } // namespace hud

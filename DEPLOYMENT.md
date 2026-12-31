@@ -63,7 +63,7 @@ From the repository root, run:
 
 Enter the ETS2 installation folder when prompted. If ETS2 uses a custom profile directory, additionally pass `-DocumentsRoot` with that directory's path.
 
-The installer checks the game version, installs or verifies the matching ETS2LA SDK, rebuilds the navigation cache directly from the installed map and copies the plugin and mod. Cache generation can take several minutes depending on the installed map and DLCs. Wait until the script prints `Installed. Launch ETS2 and activate ETS2 SatNav Driving Trace in Mod Manager.`
+The installer checks the game version, installs or verifies the matching ETS2LA SDK, rebuilds the navigation cache directly from the installed map and copies the plugin, mod and default configuration (preserving any existing `ets2_satnav.ini`). Cache generation can take several minutes depending on the installed map and DLCs. Wait until the script prints `安装完成。请启动 ETS2，并在 MOD 管理器中启用 ETS2 SatNav Driving Trace。`
 
 The installed locations are:
 
@@ -72,6 +72,7 @@ The installed locations are:
 | `ets2_satnav.dll` | `<GameRoot>/bin/win_x64/plugins/` |
 | `ets2la_plugin.dll` | `<GameRoot>/bin/win_x64/plugins/` |
 | `navigation.bin` | `<GameRoot>/bin/win_x64/plugins/satnav/` |
+| `ets2_satnav.ini` | `<GameRoot>/bin/win_x64/` |
 | `ets2_satnav.scs` | `<DocumentsRoot>/mod/` |
 
 The default `DocumentsRoot` is the Windows Documents folder followed by `Euro Truck Simulator 2`.

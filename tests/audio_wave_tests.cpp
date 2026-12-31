@@ -154,4 +154,70 @@ int main() {
     wave.advance(0.016f, 1.0f, 45.0f);
     wave.reset();
     require(wave.sample(TraceWave::emitter_distance_m).glow_tier == 0, "reset must clear all spots");
+
+    // SpectrumAnalyzer tests
+    {
+        constexpr int sr = 48000;
+        SpectrumAnalyzer spec(sr);
+        spec.configure(16, 1.0f, 0.85f);
+        std::array<float, SpectrumAnalyzer::kMaxBands> bands{};
+        std::array<float, SpectrumAnalyzer::kMaxBands> peaks{};
+
+        // Silence stays zero.
+        require(spec.process(nullptr, 2048, bands, peaks), "2048 silent frames must complete FFT hops");
+        for (int b = 0; b < 16; ++b) {
+            require(bands[b] == 0.0f && peaks[b] == 0.0f, "silence must keep spectrum bands and peaks at zero");
+        }
+
+        auto feed_spec_tone = [&](SpectrumAnalyzer& s, float hz, float amp, std::size_t frames) {
+            std::vector<float> buf(frames * 2);
+            for (std::size_t i = 0; i < frames; ++i) {
+                const float v = amp * std::sin(2.0f * std::numbers::pi_v<float> * hz * i / sr);
+                buf[i * 2] = buf[i * 2 + 1] = v;
+            }
+            s.process(buf.data(), frames, bands, peaks);
+        };
+
+        auto peak_band = [&]() {
+            return static_cast<int>(std::distance(bands.begin(), std::max_element(bands.begin(), bands.begin() + 16)));
+        };
+
+        // Low, mid, and high pure tones peak in monotonically increasing bands.
+        spec.reset();
+        feed_spec_tone(spec, 90.0f, 0.5f, 4096);
+        const int low_idx = peak_band();
+        require(bands[low_idx] > 0.7f, "90 Hz tone must produce strong bass band");
+
+        spec.reset();
+        feed_spec_tone(spec, 1000.0f, 0.5f, 4096);
+        const int mid_idx = peak_band();
+        require(bands[mid_idx] > 0.7f && mid_idx > low_idx, "1 kHz tone must peak above 90 Hz band");
+
+        spec.reset();
+        feed_spec_tone(spec, 8000.0f, 0.5f, 4096);
+        const int high_idx = peak_band();
+        require(bands[high_idx] > 0.7f && high_idx > mid_idx, "8 kHz tone must peak above 1 kHz band");
+
+        // Peak-hold lingers above the decaying bar during silence, then drops cleanly to zero.
+        const float active_val = bands[high_idx];
+        spec.process(nullptr, 2048, bands, peaks); // 4 hops (~42 ms)
+        require(bands[high_idx] < active_val, "bar must decay during silence");
+        require(peaks[high_idx] > bands[high_idx] + 0.1f, "peak-hold cap must linger above decaying bar");
+        spec.process(nullptr, 48000, bands, peaks); // 1 second of silence
+        require(bands[high_idx] == 0.0f && peaks[high_idx] == 0.0f, "extended silence must decay bars and peaks to zero");
+
+        // Sensitivity scales quiet signals cleanly.
+        SpectrumAnalyzer low_s(sr), high_s(sr);
+        low_s.configure(16, 0.5f, 0.85f);
+        high_s.configure(16, 2.0f, 0.85f);
+        std::array<float, SpectrumAnalyzer::kMaxBands> b_lo{}, p_lo{}, b_hi{}, p_hi{};
+        std::vector<float> quiet(4096 * 2);
+        for (std::size_t i = 0; i < 4096; ++i) {
+            const float v = 0.02f * std::sin(2.0f * std::numbers::pi_v<float> * 1000.0f * i / sr);
+            quiet[i * 2] = quiet[i * 2 + 1] = v;
+        }
+        low_s.process(quiet.data(), 4096, b_lo, p_lo);
+        high_s.process(quiet.data(), 4096, b_hi, p_hi);
+        require(b_hi[mid_idx] > b_lo[mid_idx] + 0.25f, "higher sensitivity must boost quiet spectrum bars");
+    }
 }

@@ -23,9 +23,11 @@ struct HudConfig {
     float yaw_deg = 0.0f;
     float opacity = 0.92f;
     HudPalette palette{};
+    MediaPanelConfig media{};
     satnav::DrivingLine driving_line; // Geometry, audio-reactive and anti-fatigue trace settings.
 
     WindscreenMount to_mount() const;
+    WindscreenMount to_media_mount() const;
 };
 
 std::string format_hex_color(RgbColor c);

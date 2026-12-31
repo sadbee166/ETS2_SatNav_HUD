@@ -166,4 +166,168 @@ std::size_t TraceWave::copy_active_spots(WaveSpot* out, std::size_t capacity) co
     return n;
 }
 
+SpectrumAnalyzer::SpectrumAnalyzer(int sample_rate)
+    : sample_rate_(std::max(8000, sample_rate)) {
+    constexpr float two_pi = 2.0f * std::numbers::pi_v<float>;
+    for (std::size_t i = 0; i < kFftSize; ++i) {
+        hann_[i] = 0.5f * (1.0f - std::cos(two_pi * static_cast<float>(i) / static_cast<float>(kFftSize - 1)));
+        std::size_t x = i;
+        std::size_t r = 0;
+        for (int b = 0; b < 10; ++b) { // log2(1024) = 10
+            r = (r << 1) | (x & 1u);
+            x >>= 1;
+        }
+        bitrev_[i] = static_cast<std::uint16_t>(r);
+    }
+    for (std::size_t k = 0; k < kFftSize / 2; ++k) {
+        const float angle = -two_pi * static_cast<float>(k) / static_cast<float>(kFftSize);
+        twiddle_cos_[k] = std::cos(angle);
+        twiddle_sin_[k] = std::sin(angle);
+    }
+    rebuild_band_edges();
+}
+
+void SpectrumAnalyzer::configure(int band_count, float sensitivity, float decay) {
+    const int clamped_bands = std::clamp(band_count, 8, static_cast<int>(kMaxBands));
+    sensitivity_ = std::clamp(sensitivity, 0.2f, 4.0f);
+    decay_ = std::clamp(decay, 0.10f, 0.98f);
+    if (clamped_bands != band_count_) {
+        band_count_ = clamped_bands;
+        rebuild_band_edges();
+        bands_.fill(0.0f);
+        peaks_.fill(0.0f);
+        peak_hold_hops_.fill(0);
+    }
+}
+
+void SpectrumAnalyzer::reset() {
+    ring_.fill(0.0f);
+    write_pos_ = 0;
+    hop_accum_ = 0;
+    bands_.fill(0.0f);
+    peaks_.fill(0.0f);
+    peak_hold_hops_.fill(0);
+}
+
+void SpectrumAnalyzer::rebuild_band_edges() {
+    const float min_hz = 40.0f;
+    const float max_hz = std::min(14000.0f, static_cast<float>(sample_rate_) * 0.45f);
+    const float ratio = max_hz / min_hz;
+    const float bin_hz = static_cast<float>(sample_rate_) / static_cast<float>(kFftSize);
+    constexpr std::size_t max_bin = kFftSize / 2 - 1;
+
+    std::size_t prev_hi = 0;
+    for (int b = 0; b < band_count_; ++b) {
+        const float f0 = min_hz * std::pow(ratio, static_cast<float>(b) / static_cast<float>(band_count_));
+        const float f1 = min_hz * std::pow(ratio, static_cast<float>(b + 1) / static_cast<float>(band_count_));
+        std::size_t lo = static_cast<std::size_t>(std::floor(f0 / bin_hz));
+        std::size_t hi = static_cast<std::size_t>(std::ceil(f1 / bin_hz));
+        lo = std::clamp<std::size_t>(lo, 1, max_bin);
+        if (b > 0 && lo <= prev_hi) lo = std::min(prev_hi + 1, max_bin);
+        hi = std::clamp<std::size_t>(hi, lo, max_bin);
+        bin_lo_[static_cast<std::size_t>(b)] = lo;
+        bin_hi_[static_cast<std::size_t>(b)] = hi;
+        prev_hi = hi;
+    }
+}
+
+void SpectrumAnalyzer::compute_fft_and_update() {
+    // Reorder ring buffer chronologically with Hann window directly into bit-reversed slots.
+    for (std::size_t i = 0; i < kFftSize; ++i) {
+        const float sample = ring_[(write_pos_ + i) & (kFftSize - 1)];
+        const std::size_t dst = bitrev_[i];
+        re_[dst] = sample * hann_[i];
+        im_[dst] = 0.0f;
+    }
+
+    // In-place iterative radix-2 Cooley-Tukey FFT.
+    for (std::size_t len = 2; len <= kFftSize; len <<= 1) {
+        const std::size_t half = len >> 1;
+        const std::size_t step = kFftSize / len;
+        for (std::size_t start = 0; start < kFftSize; start += len) {
+            for (std::size_t j = 0; j < half; ++j) {
+                const float wr = twiddle_cos_[j * step];
+                const float wi = twiddle_sin_[j * step];
+                const std::size_t u = start + j;
+                const std::size_t v = u + half;
+                const float tr = wr * re_[v] - wi * im_[v];
+                const float ti = wr * im_[v] + wi * re_[v];
+                re_[v] = re_[u] - tr;
+                im_[v] = im_[u] - ti;
+                re_[u] += tr;
+                im_[u] += ti;
+            }
+        }
+    }
+
+    // Hann coherent gain is 0.5 -> single-sided full-scale sine has magnitude kFftSize * 0.25.
+    constexpr float inv_norm = 1.0f / (static_cast<float>(kFftSize) * 0.25f);
+    constexpr float db_floor = -54.0f;
+    constexpr float db_span = 50.0f; // -54 dB .. -4 dB
+
+    for (int b = 0; b < band_count_; ++b) {
+        const std::size_t idx = static_cast<std::size_t>(b);
+        const std::size_t lo = bin_lo_[idx];
+        const std::size_t hi = bin_hi_[idx];
+        float peak_pow = 0.0f;
+        float sum_pow = 0.0f;
+        for (std::size_t k = lo; k <= hi; ++k) {
+            const float p = re_[k] * re_[k] + im_[k] * im_[k];
+            sum_pow += p;
+            if (p > peak_pow) peak_pow = p;
+        }
+        const float avg_pow = sum_pow / static_cast<float>(hi - lo + 1);
+        // Blend RMS and bin peak so wide high-frequency bands stay responsive to tonal hits.
+        const float mag = std::sqrt(0.5f * avg_pow + 0.5f * peak_pow) * inv_norm;
+        const float db = 20.0f * std::log10(std::max(mag, 1e-6f));
+        const float norm = std::clamp((db - db_floor) / db_span, 0.0f, 1.0f);
+        const float target = std::clamp(norm * sensitivity_, 0.0f, 1.0f);
+
+        float val = bands_[idx];
+        if (target > val) {
+            val += (target - val) * 0.65f;
+        } else {
+            val *= decay_;
+        }
+        if (val < 0.002f) val = 0.0f;
+        bands_[idx] = val;
+
+        if (val >= peaks_[idx]) {
+            peaks_[idx] = val;
+            peak_hold_hops_[idx] = 18; // ~190 ms hold at 48 kHz / 512 hop
+        } else if (peak_hold_hops_[idx] > 0) {
+            --peak_hold_hops_[idx];
+        } else {
+            peaks_[idx] = std::max(val, peaks_[idx] - 0.022f);
+        }
+        if (peaks_[idx] < 0.004f) peaks_[idx] = 0.0f;
+    }
+    for (std::size_t b = static_cast<std::size_t>(band_count_); b < kMaxBands; ++b) {
+        bands_[b] = 0.0f;
+        peaks_[b] = 0.0f;
+        peak_hold_hops_[b] = 0;
+    }
+}
+
+bool SpectrumAnalyzer::process(const float* stereo, std::size_t frames,
+                               std::array<float, kMaxBands>& out_bands,
+                               std::array<float, kMaxBands>& out_peaks) {
+    bool updated = false;
+    for (std::size_t i = 0; i < frames; ++i) {
+        const float mono = stereo ? (stereo[2 * i] + stereo[2 * i + 1]) * 0.5f : 0.0f;
+        ring_[write_pos_] = mono;
+        write_pos_ = (write_pos_ + 1) & (kFftSize - 1);
+        if (++hop_accum_ >= kHopSize) {
+            hop_accum_ = 0;
+            compute_fft_and_update();
+            updated = true;
+        }
+    }
+    if (updated) {
+        out_bands = bands_;
+        out_peaks = peaks_;
+    }
+    return updated;
+}
+
 } // namespace satnav

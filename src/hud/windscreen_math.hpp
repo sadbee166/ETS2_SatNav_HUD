@@ -40,6 +40,13 @@ Vec4 mat4_mul_vec(const Mat4& m, Vec4 v);
 Mat4 make_perspective_rh_zo(float fov_y_rad, float aspect, float near_z, float far_z);
 Mat4 make_view_matrix(Vec3 camera_pos, Quat camera_rot);
 
+// Computes the 3D cab-space mount for the hinged side-wing media panel,
+// anchored to the left or right edge of `main_mount` and angled inward
+// toward the driver's seat.
+WindscreenMount compute_media_wing_mount(const WindscreenMount& main_mount,
+                                         const MediaPanelConfig& media_cfg,
+                                         float hud_scale);
+
 CameraSnapshot decode_camera_props(const RawCameraProps& raw);
 
 // Retains the alignment between the SCS vehicle origin and the truck pose

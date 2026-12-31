@@ -55,6 +55,8 @@ public:
     void set_palette(const HudPalette& palette);
     HudPalette palette() const;
     void set_visibility(const HudVisibility& visibility);
+    void set_media_config(const MediaPanelConfig& media_cfg, float hud_scale);
+    void set_audio_spectrum(const AudioSpectrumSnapshot& spectrum);
     void set_minimap(const Minimap* minimap);
     bool set_driving_line_enabled(bool enabled);
     void set_driving_line(DrivingLineFrame frame);

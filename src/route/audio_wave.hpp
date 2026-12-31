@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 
 namespace satnav {
 
@@ -71,6 +72,50 @@ private:
 
     static constexpr std::size_t max_spots_ = 32;
     std::array<Spot, max_spots_> spots_{};
+};
+
+// Zero-allocation fixed-size FFT spectrum analyzer for the media panel bar visualizer.
+class SpectrumAnalyzer {
+public:
+    static constexpr std::size_t kFftSize = 1024;
+    static constexpr std::size_t kHopSize = 512;
+    static constexpr std::size_t kMaxBands = 32;
+
+    explicit SpectrumAnalyzer(int sample_rate);
+    void configure(int band_count, float sensitivity, float decay);
+    void reset();
+    // Feeds interleaved stereo frames (null = silence). Returns true if a new FFT hop completed.
+    bool process(const float* stereo, std::size_t frames,
+                 std::array<float, kMaxBands>& out_bands,
+                 std::array<float, kMaxBands>& out_peaks);
+
+    int band_count() const { return band_count_; }
+
+private:
+    void compute_fft_and_update();
+    void rebuild_band_edges();
+
+    int sample_rate_;
+    int band_count_ = 16;
+    float sensitivity_ = 1.0f;
+    float decay_ = 0.85f;
+
+    std::array<float, kFftSize> ring_{};
+    std::size_t write_pos_ = 0;
+    std::size_t hop_accum_ = 0;
+
+    std::array<float, kFftSize> hann_{};
+    std::array<std::uint16_t, kFftSize> bitrev_{};
+    std::array<float, kFftSize / 2> twiddle_cos_{};
+    std::array<float, kFftSize / 2> twiddle_sin_{};
+    std::array<float, kFftSize> re_{};
+    std::array<float, kFftSize> im_{};
+
+    std::array<std::size_t, kMaxBands> bin_lo_{};
+    std::array<std::size_t, kMaxBands> bin_hi_{};
+    std::array<float, kMaxBands> bands_{};
+    std::array<float, kMaxBands> peaks_{};
+    std::array<int, kMaxBands> peak_hold_hops_{};
 };
 
 } // namespace satnav

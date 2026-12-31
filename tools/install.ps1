@@ -21,12 +21,14 @@ if (!(Test-Path -LiteralPath $producer)) { throw "未提供 ETS2LA SDK $sdkVersi
 
 $native = Join-Path $BundleRoot 'ets2_satnav.dll'
 $assets = Join-Path $BundleRoot 'ets2_satnav.scs'
+$config = Join-Path $BundleRoot 'ets2_satnav.ini'
 $mapPrep = Join-Path $BundleRoot 'MapPrep/MapPrep.dll'
-foreach ($artifact in @($native, $assets, $mapPrep)) {
+foreach ($artifact in @($native, $assets, $config, $mapPrep)) {
     if (!(Test-Path -LiteralPath $artifact)) { throw "缺少安装包文件：$artifact" }
 }
 
-$plugins = Join-Path $GameRoot 'bin/win_x64/plugins'
+$binDir = Join-Path $GameRoot 'bin/win_x64'
+$plugins = Join-Path $binDir 'plugins'
 $cacheDir = Join-Path $plugins 'satnav'
 $modDir = Join-Path $DocumentsRoot 'mod'
 New-Item -ItemType Directory -Path $plugins, $cacheDir, $modDir -Force | Out-Null
@@ -68,4 +70,10 @@ function Install-SatNavFile([string] $Source, [string] $Destination) {
 
 Install-SatNavFile $native (Join-Path $plugins 'ets2_satnav.dll')
 Install-SatNavFile $assets (Join-Path $modDir 'ets2_satnav.scs')
+$installedConfig = Join-Path $binDir 'ets2_satnav.ini'
+if (!(Test-Path -LiteralPath $installedConfig)) {
+    Install-SatNavFile $config $installedConfig
+} else {
+    Write-Host "保留现有配置：$installedConfig"
+}
 Write-Host '安装完成。请启动 ETS2，并在 MOD 管理器中启用 ETS2 SatNav Driving Trace。'

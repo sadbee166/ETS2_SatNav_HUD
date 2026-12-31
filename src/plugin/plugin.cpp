@@ -135,6 +135,7 @@ void apply_hud_config() {
     windscreen_hud.set_mount(hud_config.to_mount());
     windscreen_hud.set_palette(hud_config.palette);
     windscreen_hud.set_visibility(hud_config.visibility);
+    windscreen_hud.set_media_config(hud_config.media, hud_config.scale);
     if (minimap) windscreen_hud.set_minimap(&*minimap);
     windscreen_hud.set_enabled(hud_ready && driving && hud_config.enabled);
 }
@@ -169,11 +170,23 @@ void apply_render_mode() {
 
 void apply_audio_config() {
     const auto& line = hud_config.driving_line;
-    if (selected_renderer_ready() && line.audio_reactive) {
+    const bool want_bass = selected_renderer_ready() && line.audio_reactive;
+#ifdef SATNAV_ENABLE_HUD
+    const auto& media = hud_config.media;
+    const bool want_spectrum = hud_ready && hud_config.enabled && media.enabled && media.visualizer;
+    audio_capture.configure_spectrum(want_spectrum, media.visualizer_bars,
+                                     media.visualizer_sensitivity, media.visualizer_decay);
+#else
+    const bool want_spectrum = false;
+    audio_capture.configure_spectrum(false, 16, 1.0f, 0.85f);
+#endif
+    if (want_bass || want_spectrum) {
         audio_capture.configure(line.audio_bass_cutoff_hz, line.audio_sensitivity, line.audio_cooldown_s);
         audio_capture.start();
     } else {
         audio_capture.stop();
+    }
+    if (!want_bass) {
         trace_wave.reset();
     }
 }
@@ -262,10 +275,12 @@ void poll_hud_hotkeys(ULONGLONG now) {
         const auto keep_line = hud_config.driving_line;
         const auto keep_palette = hud_config.palette;
         const auto keep_visibility = hud_config.visibility;
+        const auto keep_media = hud_config.media;
         hud_config = hud::HudConfig{};
         hud_config.enabled = keep_enabled;
         hud_config.palette = keep_palette;
         hud_config.visibility = keep_visibility;
+        hud_config.media = keep_media;
         hud_config.driving_line = keep_line;
         changed = true;
     }
@@ -293,10 +308,14 @@ std::filesystem::path documents() {
     return result / "Euro Truck Simulator 2";
 }
 
-std::filesystem::path cache_path() {
+std::filesystem::path executable_dir() {
     wchar_t executable[MAX_PATH * 4]{};
     GetModuleFileNameW(nullptr, executable, static_cast<DWORD>(std::size(executable)));
-    return std::filesystem::path(executable).parent_path() / "plugins" / "satnav" / "navigation.bin";
+    return std::filesystem::path(executable).parent_path();
+}
+
+std::filesystem::path cache_path() {
+    return executable_dir() / "plugins" / "satnav" / "navigation.bin";
 }
 
 SCSAPI_VOID placement_callback(const scs_string_t, const scs_u32_t, const scs_value_t* value,
@@ -539,6 +558,11 @@ SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_conte
                         telemetry.gpu_minimap.route_xz = std::move(route_xz);
                     }
                 }
+                if (hud_config.media.enabled && hud_config.media.visualizer) {
+                    hud::AudioSpectrumSnapshot spec{};
+                    spec.band_count = audio_capture.read_spectrum(spec.bands, spec.peaks);
+                    windscreen_hud.set_audio_spectrum(spec);
+                }
                 windscreen_hud.update(telemetry);
             }
         }
@@ -615,7 +639,7 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
         else rto::log::error(error, true);
     }
 
-    hud_config_path = documents() / "ets2_satnav.ini";
+    hud_config_path = executable_dir() / "ets2_satnav.ini";
     std::string hud_cfg_report;
     hud_config = hud::load_hud_config(hud_config_path, &hud_cfg_report);
     rto::log::info(hud_cfg_report, true);
@@ -624,6 +648,7 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
     windscreen_hud.set_mount(hud_config.to_mount());
     windscreen_hud.set_palette(hud_config.palette);
     windscreen_hud.set_visibility(hud_config.visibility);
+    windscreen_hud.set_media_config(hud_config.media, hud_config.scale);
     if (minimap) windscreen_hud.set_minimap(&*minimap);
 
     windscreen_hud.set_logger([](const char* msg) { rto::log::info(msg); });
@@ -632,7 +657,7 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
     } else {
         std::string hud_error;
         hud_ready = windscreen_hud.install(&hud_error);
-        if (hud_ready) rto::log::info("Windscreen aircraft-racing HUD & GPU driving-line renderer ready", true);
+        if (hud_ready) rto::log::info("Windscreen aircraft-racing HUD ready", true);
         else rto::log::error("Windscreen HUD init failed: " + hud_error, true);
     }
 #endif

@@ -16,15 +16,14 @@ The current testing target is ETS2 1.62.4.2, Windows x64, DirectX 11 and the dri
 ## Installation
 
 1. Exit ETS2 and extract the release ZIP into a folder. Install the .NET 10 runtime if needed for map preparation.
-2. Run `Install.ps1` in PowerShell and enter the ETS2 installation folder when prompted.
-3. Copy the bundled `ets2_satnav.ini` to `Documents\Euro Truck Simulator 2\` if you want the supplied configuration. Preserve your existing settings when upgrading.
-4. Launch ETS2, activate **ETS2 SatNav Driving Trace** in Mod Manager, load into the driver's seat and select a SatNav destination.
+2. Run `Install.ps1` in PowerShell and enter the ETS2 installation folder when prompted. It copies the bundled `ets2_satnav.ini` into `bin\win_x64\` (the `eurotrucks2.exe` directory) if one does not already exist, preserving existing settings when upgrading.
+3. Launch ETS2, activate **ETS2 SatNav Driving Trace** in Mod Manager, load into the driver's seat and select a SatNav destination.
 
 The installer prepares the navigation cache using the installed game and DLCs. Only ETS2 needs to run during gameplay. Reinstall after game, map or DLC changes to regenerate the cache.
 
 ## HUD display
 
-Edit `Documents\Euro Truck Simulator 2\ets2_satnav.ini` to toggle each element independently. Changes reload while driving. Use `1` to show an element or `0` to hide it.
+Edit `bin\win_x64\ets2_satnav.ini` in your ETS2 installation folder (alongside `eurotrucks2.exe`) to toggle each element independently. Changes reload while driving. Use `1` to show an element or `0` to hide it.
 
 ```ini
 [hud]
@@ -54,7 +53,7 @@ The `[hud.colors]` section accepts hexadecimal RGB colors. See the bundled [conf
 
 ## Driving line
 
-In the HUD build, edit `Documents\Euro Truck Simulator 2\ets2_satnav.ini`. The plugin fills in missing settings on load and checks for edits while driving.
+In the HUD build, edit `bin\win_x64\ets2_satnav.ini` in your ETS2 installation folder. The plugin fills in missing settings on load and checks for edits while driving.
 
 ```ini
 [driving_line]
@@ -116,7 +115,7 @@ The build also writes `build/ETS2-SatNav-0.3.zip`, which contains the game plugi
 
 The log is `Euro Truck Simulator 2/ets2_satnav.log` in the user's Documents folder. If the trace does not appear, check that the mod is active, a navigation destination is selected, and the installed SDK matches the game version. See [DEPLOYMENT.md](DEPLOYMENT.md) for troubleshooting and installation verification.
 
-To remove the SatNav prototype, exit the game, remove `ets2_satnav.dll` and its `satnav/navigation.bin` cache from `bin/win_x64/plugins`, and deactivate/remove `ets2_satnav.scs` from the game's mod folder. The existing ETS2LA SDK can continue to serve other mods.
+To remove the SatNav prototype, exit the game, remove `ets2_satnav.dll` and its `satnav/navigation.bin` cache from `bin/win_x64/plugins`, remove `bin/win_x64/ets2_satnav.ini`, and deactivate/remove `ets2_satnav.scs` from the game's mod folder. The existing ETS2LA SDK can continue to serve other mods.
 
 ## Source acknowledgements
 

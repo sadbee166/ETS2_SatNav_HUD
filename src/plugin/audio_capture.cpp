@@ -8,6 +8,7 @@
 #include <wrl.h>
 #include <wrl/wrappers/corewrappers.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <system_error>
 
@@ -94,6 +95,10 @@ void AudioCapture::stop() {
         stop_event_ = nullptr;
     }
     peak_.store(0.0f, std::memory_order_relaxed);
+    for (std::size_t i = 0; i < kMaxSpectrumBands; ++i) {
+        spectrum_bands_[i].store(0.0f, std::memory_order_relaxed);
+        spectrum_peaks_[i].store(0.0f, std::memory_order_relaxed);
+    }
 }
 
 float AudioCapture::consume_peak() {
@@ -104,6 +109,33 @@ void AudioCapture::configure(float cutoff_hz, float sensitivity, float cooldown_
     cutoff_hz_.store(cutoff_hz, std::memory_order_relaxed);
     sensitivity_.store(sensitivity, std::memory_order_relaxed);
     cooldown_s_.store(cooldown_s, std::memory_order_relaxed);
+}
+
+void AudioCapture::configure_spectrum(bool enabled, int band_count, float sensitivity, float decay) {
+    spectrum_bars_.store(band_count, std::memory_order_relaxed);
+    spectrum_sensitivity_.store(sensitivity, std::memory_order_relaxed);
+    spectrum_decay_.store(decay, std::memory_order_relaxed);
+    spectrum_enabled_.store(enabled, std::memory_order_relaxed);
+}
+
+int AudioCapture::read_spectrum(std::array<float, kMaxSpectrumBands>& out_bands,
+                                std::array<float, kMaxSpectrumBands>& out_peaks) const {
+    if (!spectrum_enabled_.load(std::memory_order_relaxed)) {
+        out_bands.fill(0.0f);
+        out_peaks.fill(0.0f);
+        return 0;
+    }
+    const int count = std::clamp(spectrum_bars_.load(std::memory_order_relaxed),
+                                 8, static_cast<int>(kMaxSpectrumBands));
+    for (int i = 0; i < count; ++i) {
+        out_bands[static_cast<std::size_t>(i)] = spectrum_bands_[static_cast<std::size_t>(i)].load(std::memory_order_relaxed);
+        out_peaks[static_cast<std::size_t>(i)] = spectrum_peaks_[static_cast<std::size_t>(i)].load(std::memory_order_relaxed);
+    }
+    for (std::size_t i = static_cast<std::size_t>(count); i < kMaxSpectrumBands; ++i) {
+        out_bands[i] = 0.0f;
+        out_peaks[i] = 0.0f;
+    }
+    return count;
 }
 
 void AudioCapture::run() {
@@ -156,6 +188,10 @@ HRESULT AudioCapture::capture_loop() {
 
     rto::log::info("Audio-reactive trace capture started (external audio, 48 kHz stereo)");
     BassDetector detector(sample_rate);
+    SpectrumAnalyzer spectrum(sample_rate);
+    std::array<float, SpectrumAnalyzer::kMaxBands> spec_bands{};
+    std::array<float, SpectrumAnalyzer::kMaxBands> spec_peaks{};
+    bool was_spec_enabled = false;
     const HANDLE events[] = {stop_event_, samples_ready.Get()};
     while (true) {
         const DWORD signaled = WaitForMultipleObjects(2, events, FALSE, INFINITE);
@@ -175,10 +211,35 @@ HRESULT AudioCapture::capture_loop() {
                                sensitivity_.load(std::memory_order_relaxed),
                                cooldown_s_.load(std::memory_order_relaxed));
             const float impulse = detector.process(stereo, frames);
+
+            const bool spec_on = spectrum_enabled_.load(std::memory_order_relaxed);
+            bool spec_updated = false;
+            if (spec_on) {
+                spectrum.configure(spectrum_bars_.load(std::memory_order_relaxed),
+                                   spectrum_sensitivity_.load(std::memory_order_relaxed),
+                                   spectrum_decay_.load(std::memory_order_relaxed));
+                spec_updated = spectrum.process(stereo, frames, spec_bands, spec_peaks);
+                was_spec_enabled = true;
+            } else if (was_spec_enabled) {
+                spectrum.reset();
+                for (std::size_t i = 0; i < kMaxSpectrumBands; ++i) {
+                    spectrum_bands_[i].store(0.0f, std::memory_order_relaxed);
+                    spectrum_peaks_[i].store(0.0f, std::memory_order_relaxed);
+                }
+                was_spec_enabled = false;
+            }
+
             hr = capture->ReleaseBuffer(frames);
             if (FAILED(hr)) break;
             float previous = peak_.load(std::memory_order_relaxed);
             while (impulse > previous && !peak_.compare_exchange_weak(previous, impulse, std::memory_order_relaxed)) {}
+            if (spec_updated) {
+                const int n = spectrum.band_count();
+                for (int i = 0; i < n; ++i) {
+                    spectrum_bands_[static_cast<std::size_t>(i)].store(spec_bands[static_cast<std::size_t>(i)], std::memory_order_relaxed);
+                    spectrum_peaks_[static_cast<std::size_t>(i)].store(spec_peaks[static_cast<std::size_t>(i)], std::memory_order_relaxed);
+                }
+            }
         }
         if (FAILED(hr)) break;
     }
