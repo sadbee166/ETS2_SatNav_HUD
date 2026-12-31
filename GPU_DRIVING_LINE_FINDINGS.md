@@ -96,5 +96,10 @@ shader creation time, including when SSAO is absent. It performs resource
 inspection at target bind time and consumes the viewport hook's tracked state.
 The fixture now creates the captured shaders before installing the hooks, and
 verifies both sequences with and without the optional AO target. All six CTest
-suites and the capture-bytecode regression pass. Live verification of the new
-DLL is pending.
+suites and the capture-bytecode regression pass. The corrected DLL was installed
+and tested in ETS2 1.62.4.2. The live log at 20:59:47 recorded
+`world(gbuffer,lighting,compose,draw)=2517,2517,2517,2383` while route matching
+reported 152 path points. Between 20:59:44 and 20:59:47 all four counters
+advanced by 192, confirming one successful world draw per composed gameplay
+frame. The user confirmed the line is visible and reported temporal smoothing.
+Occlusion, alignment across all scenarios and frame-time benchmarking still require review.
