@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4
+
+- Port cab capture, minimap, and 3D driving line rendering to DirectX 11 GPU pipelines.
+- Add a heading-up windscreen minimap drawn from cached roads, junctions, and the active SatNav trace, with 50 m and 100 m range rings (`show_map`).
+- Add external-audio-reactive driving trace effects driven by shared-mode Windows bass beats (excluding ETS2), with configurable sensitivity, bass cutoff, cab-relative wave speed, pulse length, distance falloff, and independent glow, lift, and center-thread intensity multipliers.
+- Add anti-fatigue lane-drift alerts rendered as inward directional glow sweeps during unsignaled lane drift.
+- Add configurable `[cruise_transform]` driving-line modes (`split_wing`, `unzip`, `condense`) with an optional luminous center thread and smooth reassembly when cruise is interrupted.
+- Prepare the repository for public distribution with GPL-2.0 licensing, pinned Git submodules, and updated English and Simplified Chinese READMEs.
+
 ## 0.3
 
 - Preserve junction geometry when anticipating lane changes, including roundabouts and exits.
