@@ -1,8 +1,26 @@
 # ETS2 SatNav HUD
 
-The first prototype renders a road-aligned SatNav driving ribbon inside the ETS2 game process. The runtime combines the game's normal telemetry plugin lifecycle, ETS2LA's game-side navigation producer, map geometry prepared from the installed game, and the native Prism3D world renderer from Backing & Lane Prediction.
+English | [简体中文](README.zh-CN.md)
+
+ETS2 SatNav HUD renders a road-aligned navigation trace and an aircraft-inspired windscreen HUD inside Euro Truck Simulator 2. It combines live game telemetry and SatNav data from the ETS2LA SDK, locally prepared map geometry and native Prism3D rendering.
 
 The current testing target is ETS2 1.62.4.2, Windows x64, DirectX 11 and the driver's seat view.
+
+## Features
+
+- Road-aligned 3D navigation arrows with curvature-based colors, junction geometry and predictive lane changes.
+- Windscreen HUD with speed, heading, attitude, navigation and a heading-up minimap, with adjustable position, size, opacity and colors.
+- Bass-reactive traveling glow and lift along the navigation trace, driven by external Windows audio.
+- Directional lane-drift glow and configurable cruise transformations for sustained driving.
+
+## Installation
+
+1. Exit ETS2 and extract the release ZIP into a folder. Install the .NET 10 runtime if needed for map preparation.
+2. Run `Install.ps1` in PowerShell and enter the ETS2 installation folder when prompted.
+3. Copy the bundled `ets2_satnav.ini` to `Documents\Euro Truck Simulator 2\` if you want the supplied configuration. Preserve your existing settings when upgrading.
+4. Launch ETS2, activate **ETS2 SatNav Driving Trace** in Mod Manager, load into the driver's seat and select a SatNav destination.
+
+The installer prepares the navigation cache using the installed game and DLCs. Only ETS2 needs to run during gameplay. Reinstall after game, map or DLC changes to regenerate the cache.
 
 ## HUD display
 
@@ -11,17 +29,28 @@ Edit `Documents\Euro Truck Simulator 2\ets2_satnav.ini` to toggle each element i
 ```ini
 [hud]
 show_roll = 1
-show_pitch = 1
+show_pitch = 0
 show_map = 1
 show_heading = 1
-show_flight_path_marker = 1
-show_boresight = 1
+show_flight_path_marker = 0
+show_boresight = 0
 show_combiner_brackets = 1
 ```
 
 `show_map` shows nearby roads and junctions with the truck facing up. The rings mark 50 and 100 metres in game coordinates. The active driving line uses the accent color. Roads remain visible without a route. Set `show_map = 0` to restore the original SATNAV layout.
 
 `show_roll` controls the bank scale and pointer. `show_pitch` controls the artificial horizon and pitch ladder. `show_heading` controls the compass tape and digital heading.
+
+Use `enabled = 0` in `[hud]` to hide the windscreen HUD. Adjust its placement while driving with the following shortcuts.
+
+| Shortcut | Adjustment |
+| --- | --- |
+| Ctrl + Alt + Arrow keys | Horizontal and vertical position |
+| Ctrl + Alt + Page Up / Page Down | Forward distance |
+| Ctrl + Alt + Plus / Minus | Scale |
+| Ctrl + Alt + 0 | Reset HUD placement |
+
+The `[hud.colors]` section accepts hexadecimal RGB colors. See the bundled [configuration](ets2_satnav.ini) for all available settings.
 
 ## Driving line
 
@@ -43,32 +72,49 @@ The line follows the road through a single diagonal, even across multiple lanes.
 
 The geometry check looks for a 1.5–14 m sideways displacement over at most 35 m, with a heading change of at least 10 degrees and a return to within 5 degrees of the approach heading. Turns that continue in a new direction keep their mapped shape. A tight chicane can resemble a lane change because the check uses route geometry alone.
 
+### Audio-reactive trace
+
+With `audio_reactive = 1` in `[driving_line]`, bass beats from external shared-mode Windows audio trigger traveling light and lift pulses. ETS2's own audio is excluded. Adjust sensitivity, bass cutoff, intensity, wave speed, pulse length and distance falloff in the same section.
+
+### Anti-fatigue and cruise transformations
+
+The `anti_fatigue` and `lane_drift_alert` settings control the directional glow during unsignaled lane drift. When cruising steadily, `[cruise_transform]` can transform the arrows in three ways.
+
+| Mode | Effect |
+| --- | --- |
+| `split_wing` | Splits each arrow toward both sides of the lane with an upward tilt |
+| `unzip` | Alternates arrows between the left and right sides |
+| `condense` | Gathers arrows into spaced pace gates |
+
+The transformation smoothly returns to the normal trace when an upcoming maneuver, a curve, substantial steering, a speed drop or a drift alert interrupts cruise. Set `enabled = 0` in `[cruise_transform]` to disable it.
+
 ## One-click deployment
 
 Close ETS2 and double-click [Deploy.cmd](Deploy.cmd) for routine updates. Use [Deploy-Full.cmd](Deploy-Full.cmd) after map, DLC or game changes to rebuild the navigation cache. Both build, test, install and verify the mod. See [deployment setup and target paths](DEPLOYMENT.md#one-click-deployment).
 
 ## Build and setup
 
-Requirements for development and installation are Visual Studio C++ and CMake, .NET 10, Python 3, and ETS2. Dependencies are pinned to the source revisions used for this prototype:
+Requirements for development are Windows x64, Visual Studio with Desktop development with C++ and a Windows SDK, CMake 3.24+, .NET 10 SDK, Git, Python 3, NumPy and Pillow. ETS2 is required for installation and play. Dependencies are pinned as Git submodules.
 
 - `third_party/BackingLanePrediction` — [source](https://github.com/robertBojor/Reverse-Overlay---Guide-Lines---ATS), commit `3b4697d46ae15b378466642eb24fef22bf4e1ee5`.
 - `third_party/TruckLib` — [source](https://github.com/ETS2LA/TruckLib), commit `f51328b336acc134a7d29c7d8edb76c597c34416`, matching the supplied ETS2LA submodule.
 - `third_party/imgui` — [Dear ImGui](https://github.com/ocornut/imgui), version `v1.93.1`.
-- Version-matched `ets2la_plugin.dll` from `ETS2LA/Assets/SDKs/`.
+- `ETS2LA` — [source](https://github.com/ETS2LA/ETS2LA), including the version-matched `ets2la_plugin.dll` from `ETS2LA/Assets/SDKs/`.
 
 From the repository root, initialize the pinned submodules and run:
 
 ```powershell
 git submodule update --init --recursive
+python -m pip install numpy Pillow
 .\tools\build.ps1
 .\build\package\Install.ps1
 ```
 
 The build also writes `build/ETS2-SatNav-0.3.zip`, which contains the game plugin, SDK, assets, MapPrep and its installer. The generated map cache is specific to the local game files and is prepared on installation.
 
-Enter your ETS2 installation folder when prompted. The installer prepares a geometry cache using the locally installed map. It then installs `ets2_satnav.dll` and its asset mod. Activate **ETS2 SatNav Driving Trace** in the in-game Mod Manager and select a SatNav destination. During gameplay, the plugin reads the cache and the live route directly from the game process; the map preparation tool has already exited.
+## Troubleshooting and removal
 
-Re-run installation after changes to official map archives. The log is `Euro Truck Simulator 2/ets2_satnav.log` in the user's Documents folder.
+The log is `Euro Truck Simulator 2/ets2_satnav.log` in the user's Documents folder. If the trace does not appear, check that the mod is active, a navigation destination is selected, and the installed SDK matches the game version. See [DEPLOYMENT.md](DEPLOYMENT.md) for troubleshooting and installation verification.
 
 To remove the SatNav prototype, exit the game, remove `ets2_satnav.dll` and its `satnav/navigation.bin` cache from `bin/win_x64/plugins`, and deactivate/remove `ets2_satnav.scs` from the game's mod folder. The existing ETS2LA SDK can continue to serve other mods.
 
