@@ -2,7 +2,7 @@
 
 The first prototype renders a road-aligned SatNav driving ribbon inside the ETS2 game process. The runtime combines the game's normal telemetry plugin lifecycle, ETS2LA's game-side navigation producer, map geometry prepared from the installed game, and the native Prism3D world renderer from Backing & Lane Prediction.
 
-The current testing target is ETS2 1.62.4.2, Windows x64, DirectX 11 and the driver's seat view. See [PLAN.md](PLAN.md) for milestones and acceptance criteria.
+The current testing target is ETS2 1.62.4.2, Windows x64, DirectX 11 and the driver's seat view.
 
 ## HUD display
 
@@ -53,11 +53,13 @@ Requirements for development and installation are Visual Studio C++ and CMake, .
 
 - `third_party/BackingLanePrediction` — [source](https://github.com/robertBojor/Reverse-Overlay---Guide-Lines---ATS), commit `3b4697d46ae15b378466642eb24fef22bf4e1ee5`.
 - `third_party/TruckLib` — [source](https://github.com/ETS2LA/TruckLib), commit `f51328b336acc134a7d29c7d8edb76c597c34416`, matching the supplied ETS2LA submodule.
+- `third_party/imgui` — [Dear ImGui](https://github.com/ocornut/imgui), version `v1.93.1`.
 - Version-matched `ets2la_plugin.dll` from `ETS2LA/Assets/SDKs/`.
 
-From the repository root, run:
+From the repository root, initialize the pinned submodules and run:
 
 ```powershell
+git submodule update --init --recursive
 .\tools\build.ps1
 .\build\package\Install.ps1
 ```
@@ -75,5 +77,10 @@ To remove the SatNav prototype, exit the game, remove `ets2_satnav.dll` and its 
 - Native rendering and original line model basis: [Backing & Lane Prediction](https://github.com/robertBojor/Reverse-Overlay---Guide-Lines---ATS) and [Reverse Posture Assistant](https://github.com/yyysheng/ATSmods), MIT licensed. The renderer, MinHook and SCS SDK notices are available in `third_party/BackingLanePrediction/LICENSE` and its `third_party/licenses` directory.
 - Map preparation: [TruckLib](https://github.com/ETS2LA/TruckLib), GPL-2.0, with its license and dependency licenses in their original source and package directories.
 - SatNav data: the supplied [ETS2LA game-side SDK](https://gitlab.com/ETS2LA/ets2la_plugin), with source provenance documented in `ETS2LA/Assets/SDKs/`.
+- HUD rendering: [Dear ImGui](https://github.com/ocornut/imgui), MIT licensed.
 
 The cache and recorded routes are local test data under `build/` and are regenerated from the installed game.
+
+## License
+
+The project's own source is available under the [GNU General Public License v2.0](LICENSE). Third-party dependencies retain their respective licenses.

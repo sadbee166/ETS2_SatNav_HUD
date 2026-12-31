@@ -21,6 +21,8 @@ Copy-Item -LiteralPath (Join-Path $root 'third_party/BackingLanePrediction/LICEN
 Copy-Item -Path (Join-Path $root 'third_party/BackingLanePrediction/third_party/licenses/*') -Destination $licenses -Force
 Copy-Item -LiteralPath (Join-Path $root 'third_party/TruckLib/LICENSE') -Destination (Join-Path $licenses 'TruckLib.txt') -Force
 Copy-Item -LiteralPath (Join-Path $root 'ETS2LA/LICENSE.txt') -Destination (Join-Path $licenses 'ETS2LA.txt') -Force
+Copy-Item -LiteralPath (Join-Path $root 'third_party/imgui/LICENSE.txt') -Destination (Join-Path $licenses 'DearImGui.txt') -Force
+Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $licenses 'ETS2SatNav.txt') -Force
 foreach ($dependency in Get-ChildItem -LiteralPath (Join-Path $root '.nuget/packages') -Directory) {
     $notice = Get-ChildItem -LiteralPath $dependency.FullName -Recurse -File |
         Where-Object { $_.Name -match '^license(\.|$)' } | Select-Object -First 1
