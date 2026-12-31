@@ -530,7 +530,12 @@ int main(int argc, char** argv) try {
         check(SUCCEEDED(device->CreateDepthStencilView(depth_tex.Get(), &dsvd, &depth_dsv)), "Create depth DSV");
         context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
 
-        hud::SceneDepthSnapshot depth_snap{depth_tex.Get(), D3D11_COMPARISON_LESS_EQUAL, true};
+        hud::SceneDepthSnapshot depth_snap{};
+        depth_snap.depth_texture = depth_tex.Get();
+        depth_snap.depth_func = D3D11_COMPARISON_LESS_EQUAL;
+        depth_snap.clear_depth = 1.0f;
+        depth_snap.has_clear_depth = true;
+        depth_snap.valid = true;
         context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
         check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dl_frame, cam, depth_snap),
               "Render GPU driving lines with occluding depth buffer");
@@ -542,6 +547,87 @@ int main(int argc, char** argv) try {
                 if (row[x * 4 + 0] > 8 || row[x * 4 + 1] > 8 || row[x * 4 + 2] > 8) ++occ_lit;
         }
         check(occ_lit == 0, "Depth buffer occludes driving lines behind closer geometry");
+
+        // Reversed-Z depth test with standard-Z camera.projection (auto-flips Z_ndc = 1 - Z_ndc).
+        context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0); // far plane in reversed-Z
+        hud::SceneDepthSnapshot rev_snap{};
+        rev_snap.depth_texture = depth_tex.Get();
+        rev_snap.depth_func = D3D11_COMPARISON_GREATER_EQUAL;
+        rev_snap.clear_depth = 0.0f;
+        rev_snap.has_clear_depth = true;
+        rev_snap.valid = true;
+        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
+        check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dl_frame, cam, rev_snap),
+              "Render GPU driving lines against reversed-Z far depth");
+        const auto rev_far_px = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
+        std::size_t rev_far_lit = 0;
+        for (UINT y = 0; y < kHeight; ++y) {
+            const auto* row = rev_far_px.data() + y * pitch;
+            for (UINT x = 0; x < kWidth; ++x)
+                if (row[x * 4 + 0] > 8 || row[x * 4 + 1] > 8 || row[x * 4 + 2] > 8) ++rev_far_lit;
+        }
+        check(rev_far_lit > 100, "Reversed-Z far depth lets driving lines render");
+
+        context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0); // near plane in reversed-Z
+        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
+        check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dl_frame, cam, rev_snap),
+              "Render GPU driving lines against reversed-Z near depth");
+        const auto rev_near_px = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
+        std::size_t rev_near_lit = 0;
+        for (UINT y = 0; y < kHeight; ++y) {
+            const auto* row = rev_near_px.data() + y * pitch;
+            for (UINT x = 0; x < kWidth; ++x)
+                if (row[x * 4 + 0] > 8 || row[x * 4 + 1] > 8 || row[x * 4 + 2] > 8) ++rev_near_lit;
+        }
+        check(rev_near_lit == 0, "Reversed-Z near depth occludes driving lines");
+
+        // Separate cab-interior overlay depth pass: world depth is far (0.0), cab overlay has geometry (0.5 != 0.0).
+        ComPtr<ID3D11Texture2D> ov_tex;
+        ComPtr<ID3D11DepthStencilView> ov_dsv;
+        check(SUCCEEDED(device->CreateTexture2D(&dtd, nullptr, &ov_tex)), "Create overlay depth texture");
+        check(SUCCEEDED(device->CreateDepthStencilView(ov_tex.Get(), &dsvd, &ov_dsv)), "Create overlay depth DSV");
+        context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
+        context->ClearDepthStencilView(ov_dsv.Get(), D3D11_CLEAR_DEPTH, 0.5f, 0);
+        rev_snap.overlay_depth_texture = ov_tex.Get();
+        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
+        check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dl_frame, cam, rev_snap),
+              "Render GPU driving lines with occluding cab overlay depth");
+        const auto ov_px = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
+        std::size_t ov_lit = 0;
+        for (UINT y = 0; y < kHeight; ++y) {
+            const auto* row = ov_px.data() + y * pitch;
+            for (UINT x = 0; x < kWidth; ++x)
+                if (row[x * 4 + 0] > 8 || row[x * 4 + 1] > 8 || row[x * 4 + 2] > 8) ++ov_lit;
+        }
+        check(ov_lit == 0, "Cab overlay depth pass occludes driving lines");
+        // Distant arrow (d = 10m) against infinite-far reversed-Z depth at d_road = 11.5m
+        // with finite-far camera.projection (near=0.5, far=40):
+        // finite-far (1 - z_std) gives z = 0.5/10 - 0.5/40 = 0.0375 < 0.5/11.5 = 0.0435 (occluded),
+        // while infinite-far conversion gives z = 0.5/10 = 0.0500 > 0.0435 (visible).
+        {
+            std::vector<satnav::Segment> far_segs;
+            satnav::Segment fs{};
+            fs.start = {0.0f, 0.0f, -9.0f};
+            fs.end = {0.0f, 0.0f, -11.0f};
+            fs.center_distance_m = 10.0f;
+            far_segs.push_back(fs);
+            const auto far_frame = hud::build_gpu_driving_line_frame(far_segs, wave, cfg);
+            hud::CameraSnapshot far_cam = cam;
+            far_cam.projection = hud::make_perspective_rh_zo(1.1f, static_cast<float>(kWidth) / kHeight, 0.5f, 40.0f);
+            context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, 0.5f / 11.5f, 0);
+            rev_snap.overlay_depth_texture = nullptr;
+            context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
+            check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, far_frame, far_cam, rev_snap),
+                  "Render distant driving line against infinite-far reversed-Z depth");
+            const auto far_px = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
+            std::size_t far_lit = 0;
+            for (UINT y = 0; y < kHeight; ++y) {
+                const auto* row = far_px.data() + y * pitch;
+                for (UINT x = 0; x < kWidth; ++x)
+                    if (row[x * 4 + 0] > 8 || row[x * 4 + 1] > 8 || row[x * 4 + 2] > 8) ++far_lit;
+            }
+            check(far_lit > 0, "Distant driving line remains visible with infinite-far reversed-Z depth");
+        }
         dl.shutdown();
     }
 

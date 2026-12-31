@@ -305,6 +305,10 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
             IDXGISwapChain* swap_chain = extract_swapchain(sc_host);
             active_swap_chain = swap_chain;
             if (swap_chain) {
+                DXGI_SWAP_CHAIN_DESC sc_desc{};
+                if (SUCCEEDED(swap_chain->GetDesc(&sc_desc))) {
+                    g_native_cab.set_backbuffer_size(sc_desc.BufferDesc.Width, sc_desc.BufferDesc.Height);
+                }
                 pending.swap_chain = swap_chain;
                 pending.telemetry = telemetry;
                 pending.camera = camera;
@@ -361,7 +365,7 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
                 g_max_djit_x = 0.0f;
                 g_max_djit_y = 0.0f;
             }
-            char buf[832]{};
+            char buf[960]{};
             const auto& c0 = diag_quad.clip_vertices[0];
             const auto& c2 = diag_quad.clip_vertices[2];
             std::snprintf(
@@ -369,7 +373,8 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
                 "HUD diag: present=%llu draws=%llu dlss=%llu cab=%llu cov=%llu djit=(%.4f,%.4f) sc=%p cam=%d fov=%.1f elec=%d vis=%d "
                 "cpos=(%.1f,%.1f,%.1f) cq=(%.2f,%.2f,%.2f,%.2f) tpos=(%.1f,%.1f,%.1f) tq=(%.2f,%.2f,%.2f,%.2f) "
                 "scs=(%.2f,%.2f,%.2f) sector=(%d,%d) cabin=(%.2f,%.2f,%.2f) head=(%.2f,%.2f,%.2f) "
-                "tl=(%.2f,%.2f,w=%.2f) br=(%.2f,%.2f,w=%.2f) projection_center=(%.5f,%.5f) native_cab=%d",
+                "tl=(%.2f,%.2f,w=%.2f) br=(%.2f,%.2f,w=%.2f) projection_center=(%.5f,%.5f) native_cab=%d "
+                "depth=(%d,%ux%u,fmt=%u,ms=%u,fn=%u,clr=%.1f:%d,copy=%d,ov=%d) proj_z=(%.4f,%.4f)",
                 static_cast<unsigned long long>(g_present_calls.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(g_draw_calls.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(g_dlss_draw_calls.load(std::memory_order_relaxed)),
@@ -388,7 +393,13 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
                 telemetry.head_position.x, telemetry.head_position.y, telemetry.head_position.z,
                 c0.w > 1e-4f ? c0.x / c0.w : c0.x, c0.w > 1e-4f ? c0.y / c0.w : c0.y, c0.w,
                 c2.w > 1e-4f ? c2.x / c2.w : c2.x, c2.w > 1e-4f ? c2.y / c2.w : c2.y, c2.w,
-                camera.projection.m[8], camera.projection.m[9], has_gpu_cab ? 1 : 0);
+                camera.projection.m[8], camera.projection.m[9], has_gpu_cab ? 1 : 0,
+                scene_depth.valid ? 1 : 0, scene_depth.width, scene_depth.height,
+                static_cast<unsigned>(scene_depth.format), scene_depth.sample_count,
+                static_cast<unsigned>(scene_depth.depth_func),
+                scene_depth.clear_depth, scene_depth.has_clear_depth ? 1 : 0,
+                scene_depth.copied_before_clear ? 1 : 0, scene_depth.overlay_depth_texture ? 1 : 0,
+                camera.projection.m[10], camera.projection.m[14]);
             hud_log(buf);
         }
     }

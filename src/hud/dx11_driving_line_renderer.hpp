@@ -81,7 +81,8 @@ private:
     bool ensure_instance_buffer(std::size_t count);
     void update_depth_views(const SceneDepthSnapshot& depth, UINT rt_width, UINT rt_height,
                             ID3D11ShaderResourceView** out_srv,
-                            ID3D11DepthStencilView** out_dsv);
+                            ID3D11DepthStencilView** out_dsv,
+                            ID3D11ShaderResourceView** out_overlay_srv);
 
     bool initialized_ = false;
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
@@ -102,13 +103,22 @@ private:
     Microsoft::WRL::ComPtr<ID3D11DepthStencilState> depth_ge_state_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> depth_sampler_;
 
-    // Cached depth views keyed by raw texture pointer
+    // Cached primary depth views keyed by raw texture pointer
     ID3D11Texture2D* cached_depth_key_ = nullptr;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cached_depth_srv_;
     Microsoft::WRL::ComPtr<ID3D11DepthStencilView> cached_depth_dsv_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> cached_depth_copy_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cached_depth_copy_srv_;
     UINT cached_depth_w_ = 0;
     UINT cached_depth_h_ = 0;
     UINT cached_depth_samples_ = 1;
+
+    // Cached overlay depth SRV (for separate cab interior depth pass)
+    ID3D11Texture2D* cached_overlay_key_ = nullptr;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cached_overlay_srv_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> cached_overlay_copy_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cached_overlay_copy_srv_;
+    bool cached_overlay_needs_copy_ = false;
 };
 
 } // namespace hud

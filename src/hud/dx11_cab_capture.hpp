@@ -28,8 +28,17 @@ struct alignas(16) GpuCabState {
 static_assert(sizeof(GpuCabState) == 176);
 
 struct SceneDepthSnapshot {
-    ID3D11Texture2D* depth_texture = nullptr; // non-owning, valid until end_frame()
+    ID3D11Texture2D* depth_texture = nullptr;         // non-owning, valid until end_frame()
+    ID3D11Texture2D* overlay_depth_texture = nullptr; // optional second depth pass (e.g. cab after depth clear)
     D3D11_COMPARISON_FUNC depth_func = D3D11_COMPARISON_LESS_EQUAL;
+    float clear_depth = 1.0f;
+    bool has_clear_depth = false;
+    UINT width = 0;
+    UINT height = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    UINT sample_count = 1;
+    UINT bind_flags = 0;
+    bool copied_before_clear = false;
     bool valid = false;
 };
 
@@ -43,6 +52,10 @@ public:
     // Update the current truck config revision so the GPU capture shader re-anchors
     // the cab eye position when switching trucks.
     void set_config_revision(std::uint32_t revision);
+
+    // Inform depth capture of the swapchain backbuffer dimensions so main-view depth
+    // targets are distinguished from smaller mirrors and square shadow maps.
+    void set_backbuffer_size(UINT width, UINT height);
 
     // True if at least one cab pixel-shader draw was dispatched since the last end_frame().
     bool has_cab_this_frame() const;
