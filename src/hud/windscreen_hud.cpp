@@ -548,8 +548,8 @@ bool WindscreenHud::install(std::string* error) {
     g_max_djit_x = 0.0f;
     g_max_djit_y = 0.0f;
     register_dlss_overlay_callback();
-    if (g_native_cab.install()) {
-        g_native_cab.set_world_pass_callback(&draw_world_line);
+    world_capture_ready_ = g_native_cab.install();
+    if (world_capture_ready_) {
         hud_log("HUD installed native D3D11 cab capture");
     } else {
         hud_log("HUD native D3D11 cab capture unavailable");
@@ -573,6 +573,7 @@ void WindscreenHud::shutdown() {
     g_shutting_down.store(true, std::memory_order_release);
     camera_reader_.close();
     g_native_cab.shutdown();
+    world_capture_ready_ = false;
 
     {
         std::lock_guard hlock(g_hook_mutex);
@@ -659,6 +660,13 @@ void WindscreenHud::set_visibility(const HudVisibility& visibility) {
 void WindscreenHud::set_minimap(const Minimap* minimap) {
     std::lock_guard lock(g_render_mutex);
     g_renderer.set_minimap(minimap);
+}
+
+bool WindscreenHud::set_driving_line_enabled(bool enabled) {
+    const bool active = enabled && installed_ && world_capture_ready_;
+    g_native_cab.set_world_pass_callback(active ? &draw_world_line : nullptr);
+    if (!active) clear_driving_line();
+    return active;
 }
 
 void WindscreenHud::set_driving_line(DrivingLineFrame frame) {

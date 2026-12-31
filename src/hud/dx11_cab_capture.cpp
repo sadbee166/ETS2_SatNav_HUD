@@ -576,7 +576,7 @@ void STDMETHODCALLTYPE om_set_render_targets_and_uavs(ID3D11DeviceContext* conte
     if (count != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) observe_world_targets(context, count, rtvs, dsv);
 }
 void STDMETHODCALLTYPE set_viewports(ID3D11DeviceContext* context, UINT count, const D3D11_VIEWPORT* viewports) {
-    if (!injecting_world) {
+    if (!injecting_world && world_callback.load(std::memory_order_relaxed)) {
         viewport_context = context;
         active_viewport = count == 1 ? viewports[0] : D3D11_VIEWPORT{};
     }
@@ -585,6 +585,8 @@ void STDMETHODCALLTYPE set_viewports(ID3D11DeviceContext* context, UINT count, c
 
 void observe_world_draw(ID3D11DeviceContext* context) {
     if (!active_composition || world_context != context || viewport_context != context || world_gate.claimed()) return;
+    const auto callback = world_callback.load(std::memory_order_relaxed);
+    if (!callback) return;
     if (active_viewport.Width <= active_viewport.Height) return;
     const bool fullscreen = active_viewport.MinDepth == 0.0f && active_viewport.MaxDepth == 1.0f;
     if (world_gate.observe_composition_draw(active_color, active_depth, fullscreen)) {
@@ -600,8 +602,6 @@ void observe_world_draw(ID3D11DeviceContext* context) {
     context->VSGetConstantBuffers(0, 1, &native_cb);
     if (!native_cb) return;
     if (!world_gate.claim(active_color, active_depth, world_viewport)) return;
-    const auto callback = world_callback.load(std::memory_order_relaxed);
-    if (!callback) return;
     injecting_world = true;
     if (callback(context)) world_draws.fetch_add(1, std::memory_order_relaxed);
     injecting_world = false;

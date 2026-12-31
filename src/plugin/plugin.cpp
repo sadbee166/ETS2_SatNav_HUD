@@ -128,6 +128,7 @@ hud::WindscreenHud windscreen_hud;
 ULONGLONG last_hud_hotkey_repeat = 0;
 ULONGLONG last_hud_nudge_ms = 0;
 bool hud_ready = false;
+bool gpu_line_ready = false;
 std::optional<hud::Minimap> minimap;
 
 void apply_hud_config() {
@@ -139,14 +140,36 @@ void apply_hud_config() {
 }
 #endif
 
+bool gpu_line_selected() {
+    return hud_config.driving_line.render_mode == satnav::DrivingLineRenderMode::gpu;
+}
+
+bool selected_renderer_ready() {
+#ifdef SATNAV_ENABLE_HUD
+    if (gpu_line_selected()) return gpu_line_ready;
+#else
+    if (gpu_line_selected()) return false;
+#endif
+    return render_ready;
+}
+
+void apply_render_mode() {
+    const bool gpu = gpu_line_selected();
+#ifdef SATNAV_ENABLE_HUD
+    gpu_line_ready = windscreen_hud.set_driving_line_enabled(gpu && hud_ready);
+#endif
+    if (gpu) {
+        rto::world::release_models();
+    } else if (driving) {
+        rto::world::resume();
+    }
+    rto::log::info(std::string("Driving line render mode: ") + (gpu ? "gpu" : "native") +
+                   (selected_renderer_ready() ? " (ready)" : " (unavailable)"), true);
+}
+
 void apply_audio_config() {
     const auto& line = hud_config.driving_line;
-#ifdef SATNAV_ENABLE_HUD
-    const bool active_renderer = hud_ready;
-#else
-    const bool active_renderer = render_ready;
-#endif
-    if (active_renderer && line.audio_reactive) {
+    if (selected_renderer_ready() && line.audio_reactive) {
         audio_capture.configure(line.audio_bass_cutoff_hz, line.audio_sensitivity, line.audio_cooldown_s);
         audio_capture.start();
     } else {
@@ -190,8 +213,10 @@ void poll_hud_config(ULONGLONG now) {
     const auto mtime = std::filesystem::last_write_time(hud_config_path, ec);
     if (!ec && (!hud_config_has_mtime || mtime != hud_config_mtime)) {
         std::string report;
+        const auto old_mode = hud_config.driving_line.render_mode;
         hud_config = hud::load_hud_config(hud_config_path, &report);
         refresh_hud_config_mtime();
+        if (old_mode != hud_config.driving_line.render_mode) apply_render_mode();
         apply_audio_config();
 #ifdef SATNAV_ENABLE_HUD
         apply_hud_config();
@@ -331,10 +356,10 @@ void update_trace() {
         audio_capture.consume_peak();
         has_last_path_update = false;
 #ifdef SATNAV_ENABLE_HUD
-        windscreen_hud.clear_driving_line();
-#else
-        rto::world::publish({});
+        if (gpu_line_selected()) windscreen_hud.clear_driving_line();
+        else
 #endif
+            rto::world::publish({});
         return;
     }
     const ULONGLONG now = GetTickCount64();
@@ -376,11 +401,7 @@ void update_trace() {
                         std::to_string(changes.front().end.z)) + rto::world::take_render_stats());
     }
     previous_path = std::move(path);
-#ifdef SATNAV_ENABLE_HUD
-    if (!hud_ready) return;
-#else
-    if (!render_ready) return;
-#endif
+    if (!selected_renderer_ready()) return;
     const auto smoothed = ribbon_smoother.update(previous_path, dt, line.arrow_interval_m);
     auto segments = satnav::ribbon_segments(smoothed, ribbon_smoother.phase(), changes, line);
     satnav::AntiFatigueInput fatigue_input;
@@ -404,13 +425,16 @@ void update_trace() {
     anti_fatigue.process(segments, fatigue_input, line.anti_fatigue,
                          ribbon_smoother.first_piece_index(), line.arrow_interval_m);
 #ifdef SATNAV_ENABLE_HUD
-    windscreen_hud.set_driving_line(hud::build_gpu_driving_line_frame(segments, trace_wave, line));
-#else
+    if (gpu_line_selected()) {
+        windscreen_hud.set_driving_line(hud::build_gpu_driving_line_frame(segments, trace_wave, line));
+        return;
+    }
+#endif
     std::vector<rto::world::TracePiece> pieces;
     pieces.reserve(segments.size() * 2);
     // The cached lane height includes road banking. Leave a small clearance
     // for the physical road model and the strip's flat cross-section.
-    constexpr float road_offset = 0.12f;
+    const float road_offset = line.road_offset_m;
     for (const auto& segment : segments) {
         const auto& a = segment.start;
         const auto& b = segment.end;
@@ -425,7 +449,7 @@ void update_trace() {
                                              0.0f, 1.0f);
             const int thread_level = static_cast<int>(std::lround(shimmer * rto::world::center_thread_levels));
             if (thread_level > 0) {
-                constexpr float thread_lift = road_offset - 0.01f;
+                const float thread_lift = road_offset - 0.01f;
                 pieces.push_back({rto::world::piece_transform(a.x, a.y + thread_lift, a.z,
                                                              b.x, b.y + thread_lift, b.z),
                                   rto::Band::blue, 0, 0, rto::world::PieceShape::full, thread_level});
@@ -440,12 +464,13 @@ void update_trace() {
                 // Positive offsets point right in the segment's travel frame.
                 const float offset_x = -dz / horizontal * segment.drift_glow_offset_m;
                 const float offset_z = dx / horizontal * segment.drift_glow_offset_m;
-                constexpr float glow_lift = road_offset - 0.02f;
+                const float glow_lift = road_offset - 0.02f;
                 pieces.push_back({rto::world::piece_transform(a.x + offset_x, a.y + glow_lift, a.z + offset_z,
                                                              b.x + offset_x, b.y + glow_lift, b.z + offset_z),
                                   rto::Band::green, 0, drift_level});
             }
         }
+        if (segment.shape == satnav::SegmentShape::drift_glow) continue;
         const float lift = road_offset + segment.extra_lift_m + 0.12f * wave.intensity * line.audio_lift_intensity;
         pieces.push_back({rto::world::piece_transform(a.x, a.y + lift, a.z,
                                                      b.x, b.y + lift, b.z,
@@ -454,7 +479,6 @@ void update_trace() {
                           to_world_shape(segment.shape)});
     }
     rto::world::publish(std::move(pieces), static_cast<std::size_t>(std::round(line.arrow_length_m / 0.45f)) - 1);
-#endif
 }
 
 SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_context_t) {
@@ -463,7 +487,7 @@ SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_conte
         driving = true;
         last_route_update = 0;
         audio_capture.consume_peak();
-        rto::world::resume();
+        if (!gpu_line_selected()) rto::world::resume();
 #ifdef SATNAV_ENABLE_HUD
         apply_hud_config();
 #endif
@@ -584,14 +608,12 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
         return SCS_RESULT_ok;
     }
 
-#ifndef SATNAV_ENABLE_HUD
     if (resolution.ok) {
         std::string error;
         render_ready = rto::world::install(functions, &error);
         if (render_ready) rto::log::info("Native SatNav renderer is ready", true);
         else rto::log::error(error, true);
     }
-#endif
 
     hud_config_path = documents() / "ets2_satnav.ini";
     std::string hud_cfg_report;
@@ -614,6 +636,7 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
         else rto::log::error("Windscreen HUD init failed: " + hud_error, true);
     }
 #endif
+    apply_render_mode();
     apply_audio_config();
     return SCS_RESULT_ok;
 }
@@ -629,6 +652,7 @@ SCSAPI_VOID scs_telemetry_shutdown() {
     windscreen_hud.shutdown();
     minimap.reset();
     hud_ready = false;
+    gpu_line_ready = false;
 #endif
     rto::world::release_models();
     if (rto::world::uninstall() && hooks_initialized) MH_Uninitialize();

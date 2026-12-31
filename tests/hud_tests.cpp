@@ -871,12 +871,19 @@ void test_world_pass_gate() {
 
 int main() {
     test_world_pass_gate();
-    const auto line_cfg = hud::parse_hud_config("[driving_line]\nroad_offset_m=0.04\nworld_luminance=0.015\n");
+    CHECK(hud::HudConfig{}.driving_line.render_mode == satnav::DrivingLineRenderMode::native);
+    const auto line_cfg = hud::parse_hud_config("[driving_line]\nrender_mode=gpu\nroad_offset_m=0.04\nworld_luminance=0.015\n");
+    CHECK(line_cfg.driving_line.render_mode == satnav::DrivingLineRenderMode::gpu);
     CHECK(near(line_cfg.driving_line.road_offset_m, 0.04f));
     CHECK(near(line_cfg.driving_line.world_luminance, 0.015f));
     const auto line_saved = hud::parse_hud_config(hud::format_hud_config(line_cfg));
+    CHECK(line_saved.driving_line.render_mode == satnav::DrivingLineRenderMode::gpu);
     CHECK(near(line_saved.driving_line.road_offset_m, 0.04f));
     CHECK(near(line_saved.driving_line.world_luminance, 0.015f));
+    std::string bad_mode;
+    const auto invalid_mode = hud::parse_hud_config("[driving_line]\nrender_mode=unknown\n", &bad_mode);
+    CHECK(invalid_mode.driving_line.render_mode == satnav::DrivingLineRenderMode::native);
+    CHECK(bad_mode.find("render_mode") != std::string::npos);
     test_gear_and_nav_formatting();
     test_speed_tape_and_overspeed();
     test_rpm_and_shift_lights();

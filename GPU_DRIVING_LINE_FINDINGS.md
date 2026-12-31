@@ -103,3 +103,13 @@ reported 152 path points. Between 20:59:44 and 20:59:47 all four counters
 advanced by 192, confirming one successful world draw per composed gameplay
 frame. The user confirmed the line is visible and reported temporal smoothing.
 Occlusion, alignment across all scenarios and frame-time benchmarking still require review.
+
+## Selectable render mode
+
+The merged plugin preserves Prism3D model rendering as the default. Choose
+`render_mode = gpu` under `[driving_line]` to use the DX11 world-pass renderer,
+or `render_mode = native` to use the model-based renderer. The mode reloads
+with the existing INI polling. Switching clears/suspends the previous route
+output, and the GPU detection callback runs only when that mode is selected.
+Both modes share route matching, anti-fatigue processing, audio capture and the
+road offset. `world_luminance` controls the GPU mode's linear HDR output.

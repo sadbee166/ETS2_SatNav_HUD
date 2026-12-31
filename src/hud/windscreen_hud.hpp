@@ -56,6 +56,7 @@ public:
     HudPalette palette() const;
     void set_visibility(const HudVisibility& visibility);
     void set_minimap(const Minimap* minimap);
+    bool set_driving_line_enabled(bool enabled);
     void set_driving_line(DrivingLineFrame frame);
     void clear_driving_line();
 
@@ -70,6 +71,7 @@ public:
 
 private:
     bool installed_ = false;
+    bool world_capture_ready_ = false;
     bool owns_minhook_ = false;
     CameraPropsReader camera_reader_;
 };

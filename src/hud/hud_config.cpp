@@ -283,6 +283,9 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "shadow = " << format_hex_color(clamped.palette.shadow) << "\n"
         << "glass_fill = " << format_hex_color(clamped.palette.glass_fill) << "\n\n"
         << "[driving_line]\n"
+        << "; Renderer: native (Prism3D models) or gpu (DX11 world pass).\n"
+        << "; 渲染模式：native（Prism3D 模型）或 gpu（DX11 世界渲染阶段）。\n"
+        << "render_mode = " << (clamped.driving_line.render_mode == satnav::DrivingLineRenderMode::gpu ? "gpu" : "native") << "\n"
         << "; Minimum approach distance in meters, extended to 10 seconds at speed.\n"
         << "; 最小提前引导距离，单位为米，高速行驶时延长至 10 秒行程。\n"
         << "lead_distance_m = " << clamped.driving_line.lead_distance_m << "\n"
@@ -395,7 +398,7 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     std::string section;
 
     constexpr std::uint64_t kAllKnownKeysMask =
-        (1ull << (40 + fatigue_key_count + cruise_transform_key_count)) - 1ull;
+        (1ull << (41 + fatigue_key_count + cruise_transform_key_count)) - 1ull;
     constexpr std::uint64_t kNewAudioKeysMask =
         (1ull << 30) | (1ull << 31) | (1ull << 32) | (1ull << 33) | (1ull << 34) |
         (1ull << 35) | (1ull << 36) | (1ull << 37);
@@ -530,7 +533,12 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
             continue;
         }
 
-        if (id == "driving_line.lead_distance_m" || id == "driving_line.lane_change_distance_m") {
+        if (id == "driving_line.render_mode") {
+            seen_keys |= 1ull << (40 + fatigue_key_count + cruise_transform_key_count);
+            if (val == "native") cfg.driving_line.render_mode = satnav::DrivingLineRenderMode::native;
+            else if (val == "gpu") cfg.driving_line.render_mode = satnav::DrivingLineRenderMode::gpu;
+            else problems << " invalid render mode for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.lead_distance_m" || id == "driving_line.lane_change_distance_m") {
             const bool lead = id == "driving_line.lead_distance_m";
             seen_keys |= 1u << (lead ? 16 : 17);
             float meters;

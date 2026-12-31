@@ -77,13 +77,13 @@ struct AntiFatigueConfig {
     CruiseTransformConfig cruise_transform;
 };
 
+enum class DrivingLineRenderMode { native, gpu };
+
 struct DrivingLine {
     float lead_distance_m = 200.0f;
     float lane_change_distance_m = 100.0f;
     float arrow_length_m = 0.90f;
     float arrow_interval_m = 1.0f;
-    float road_offset_m = 0.12f;
-    float world_luminance = 0.01f;
     bool audio_reactive = true;
     float audio_sensitivity = 1.0f;
     float audio_bass_cutoff_hz = 120.0f;
@@ -96,6 +96,9 @@ struct DrivingLine {
     float audio_falloff_distance_m = 250.0f;
     float audio_cooldown_s = 0.11f;
     AntiFatigueConfig anti_fatigue;
+    DrivingLineRenderMode render_mode = DrivingLineRenderMode::native;
+    float road_offset_m = 0.12f;
+    float world_luminance = 0.01f;
 };
 
 struct LaneChange { Point start, end; };
