@@ -85,6 +85,8 @@ The `anti_fatigue` and `lane_drift_alert` settings control the directional glow 
 | `unzip` | Alternates arrows between the left and right sides |
 | `condense` | Gathers arrows into spaced pace gates |
 
+List multiple modes in `mode`, for example `mode = split_wing, unzip, condense`, to cycle through them in shuffled order. Set `hold_min_s` and `hold_max_s` for the random time each mode stays active, and `switch_min_s` and `switch_max_s` for the random duration of each smooth, non-linear transition. A single mode remains active throughout cruise.
+
 The transformation smoothly returns to the normal trace when an upcoming maneuver, a curve, substantial steering, a speed drop or a drift alert interrupts cruise. Set `enabled = 0` in `[cruise_transform]` to disable it.
 
 ## One-click deployment

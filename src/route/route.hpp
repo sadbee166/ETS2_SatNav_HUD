@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
@@ -42,15 +43,31 @@ private:
     std::size_t lane_count_ = 0;
 };
 
-enum class CruiseTransformMode {
-    split_wing,
-    unzip,
-    condense,
+enum class CruiseTransformMode : std::uint8_t {
+    split_wing = 1,
+    unzip = 2,
+    condense = 4,
 };
+
+inline constexpr std::array cruise_transform_modes{
+    CruiseTransformMode::split_wing, CruiseTransformMode::unzip, CruiseTransformMode::condense,
+};
+
+constexpr CruiseTransformMode operator|(CruiseTransformMode a, CruiseTransformMode b) {
+    return static_cast<CruiseTransformMode>(static_cast<unsigned>(a) | static_cast<unsigned>(b));
+}
+
+constexpr bool has_cruise_mode(CruiseTransformMode modes, CruiseTransformMode mode) {
+    return (static_cast<unsigned>(modes) & static_cast<unsigned>(mode)) != 0;
+}
 
 struct CruiseTransformConfig {
     bool enabled = true;
     CruiseTransformMode mode = CruiseTransformMode::split_wing;
+    float hold_min_s = 8.0f;
+    float hold_max_s = 20.0f;
+    float switch_min_s = 1.5f;
+    float switch_max_s = 3.0f;
     float cruise_speed_mps = 16.7f;
     float enter_delay_s = 2.0f;
     float steering_threshold = 0.20f;

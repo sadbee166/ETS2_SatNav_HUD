@@ -110,6 +110,30 @@ std::string_view trim_view(std::string_view s) {
     return s;
 }
 
+std::string format_cruise_modes(CruiseTransformMode modes) {
+    std::string result;
+    for (const auto mode : satnav::cruise_transform_modes) {
+        if (!satnav::has_cruise_mode(modes, mode)) continue;
+        if (!result.empty()) result += ", ";
+        result += format_cruise_mode(mode);
+    }
+    return result;
+}
+
+bool parse_cruise_modes(std::string_view value, CruiseTransformMode& out) {
+    auto modes = static_cast<CruiseTransformMode>(0);
+    for (;;) {
+        const auto comma = value.find(',');
+        CruiseTransformMode mode;
+        if (!parse_cruise_mode(trim_view(value.substr(0, comma)), mode)) return false;
+        modes = modes | mode;
+        if (comma == std::string_view::npos) break;
+        value.remove_prefix(comma + 1);
+    }
+    out = modes;
+    return true;
+}
+
 std::string to_lower(std::string_view s) {
     std::string out;
     out.reserve(s.size());
@@ -244,6 +268,10 @@ void clamp_hud_config(HudConfig& cfg) {
     cfg.media.visualizer_decay = std::clamp(cfg.media.visualizer_decay, 0.10f, 0.98f);
 
     auto& ct = cfg.driving_line.anti_fatigue.cruise_transform;
+    ct.hold_min_s = std::clamp(ct.hold_min_s, 0.1f, 600.0f);
+    ct.hold_max_s = std::clamp(ct.hold_max_s, ct.hold_min_s, 600.0f);
+    ct.switch_min_s = std::clamp(ct.switch_min_s, 0.05f, 30.0f);
+    ct.switch_max_s = std::clamp(ct.switch_max_s, ct.switch_min_s, 30.0f);
     ct.cruise_speed_mps = std::clamp(ct.cruise_speed_mps, 1.0f, 100.0f);
     ct.enter_delay_s = std::clamp(ct.enter_delay_s, 0.0f, 30.0f);
     ct.steering_threshold = std::clamp(ct.steering_threshold, 0.01f, 1.0f);
@@ -436,9 +464,17 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "; Enable or disable cruise trace transformation (1 = on, 0 = off).\n"
         << "; 启用或禁用巡航引导线变形（1 = 开，0 = 关）。\n"
         << "enabled = " << (ct.enabled ? 1 : 0) << "\n"
-        << "; Transform mode: split_wing | unzip | condense.\n"
-        << "; 变形模式：split_wing（分翼）、unzip（展开）、condense（精简）。\n"
-        << "mode = " << format_cruise_mode(ct.mode) << "\n"
+        << "; One mode or a comma-separated list (split_wing, unzip, condense); multiple modes cycle randomly.\n"
+        << "; 单个变形模式或以逗号分隔的多个模式（split_wing 分翼、unzip 展开、condense 精简）；多模式随机轮换。\n"
+        << "mode = " << format_cruise_modes(ct.mode) << "\n"
+        << "; Random hold duration range for each mode (s) [0.1 .. 600].\n"
+        << "; 每种模式的随机保持时间范围（秒）[0.1 .. 600]。\n"
+        << "hold_min_s = " << std::setprecision(2) << ct.hold_min_s << "\n"
+        << "hold_max_s = " << ct.hold_max_s << "\n"
+        << "; Random duration of each complete eased mode switch (s) [0.05 .. 30].\n"
+        << "; 每次完整的平滑模式切换的随机时长范围（秒）[0.05 .. 30]。\n"
+        << "switch_min_s = " << ct.switch_min_s << "\n"
+        << "switch_max_s = " << ct.switch_max_s << "\n"
         << "; Minimum speed to enter/hold cruise transform (m/s).\n"
         << "; 进入或保持巡航变形的最低车速（米/秒）。\n"
         << "cruise_speed_mps = " << std::setprecision(2) << ct.cruise_speed_mps << "\n"
@@ -488,6 +524,7 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     constexpr std::uint32_t kAllMediaKeysMask = (1u << 15) - 1u;
     std::uint64_t seen_keys = 0;
     std::uint32_t seen_media_keys = 0;
+    std::uint8_t seen_cycle_keys = 0;
 
     bool has_primary = false;
     bool has_primary_dim = false;
@@ -628,11 +665,18 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
         if (section == "cruise_transform") {
             auto& ct = cfg.driving_line.anti_fatigue.cruise_transform;
             constexpr std::size_t kCtBase = 38 + fatigue_key_count;
-            auto parse_ct_float = [&](std::size_t offset, float& target) {
-                seen_keys |= 1ull << (kCtBase + offset);
+            auto parse_ct_value = [&](float& target) {
                 float value = 0.0f;
                 if (parse_float_strict(val, value) && std::isfinite(value)) target = value;
                 else problems << " invalid cruise_transform setting '" << id << "': '" << val << "';";
+            };
+            auto parse_ct_float = [&](std::size_t offset, float& target) {
+                seen_keys |= 1ull << (kCtBase + offset);
+                parse_ct_value(target);
+            };
+            auto parse_cycle_float = [&](unsigned offset, float& target) {
+                seen_cycle_keys |= 1u << offset;
+                parse_ct_value(target);
             };
             if (key == "enabled") {
                 seen_keys |= 1ull << (kCtBase + 0);
@@ -640,8 +684,16 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
                     problems << " invalid bool for '" << id << "': '" << val << "';";
             } else if (key == "mode") {
                 seen_keys |= 1ull << (kCtBase + 1);
-                if (!parse_cruise_mode(val, ct.mode))
+                if (!parse_cruise_modes(val, ct.mode))
                     problems << " invalid mode for '" << id << "': '" << val << "';";
+            } else if (key == "hold_min_s") {
+                parse_cycle_float(0, ct.hold_min_s);
+            } else if (key == "hold_max_s") {
+                parse_cycle_float(1, ct.hold_max_s);
+            } else if (key == "switch_min_s") {
+                parse_cycle_float(2, ct.switch_min_s);
+            } else if (key == "switch_max_s") {
+                parse_cycle_float(3, ct.switch_max_s);
             } else if (key == "cruise_speed_mps") {
                 parse_ct_float(2, ct.cruise_speed_mps);
             } else if (key == "enter_delay_s") {
@@ -899,7 +951,7 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
         cfg.driving_line.anti_fatigue.drift_glow_distance_m = legacy_drift_distance;
     clamp_hud_config(cfg);
     if (has_missing_keys) {
-        *has_missing_keys = (seen_keys != kAllKnownKeysMask) || (seen_media_keys != kAllMediaKeysMask);
+        *has_missing_keys = (seen_keys != kAllKnownKeysMask) || (seen_media_keys != kAllMediaKeysMask) || seen_cycle_keys != 0x0f;
     }
     if (report) {
         const std::string p = problems.str();

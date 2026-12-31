@@ -33,6 +33,9 @@ public:
     bool cruise_active() const { return cruise_active_; }
 
 private:
+    void start_cycle(const CruiseTransformConfig& config);
+    void advance_cycle(float dt, const CruiseTransformConfig& config);
+
     double drift_seconds_ = 0.0;
     double glow_phase_ = 0.0;
     float glow_release_s_ = 0.0f;
@@ -47,6 +50,17 @@ private:
     float wave_front_m_ = 0.0f;
     float collapse_wave_front_m_ = 0.0f;
     float collapse_scale_ = 0.0f;
+    CruiseTransformMode cycle_modes_ = CruiseTransformMode::split_wing;
+    std::array<CruiseTransformMode, cruise_transform_modes.size()> cycle_order_{};
+    std::size_t cycle_count_ = 0;
+    std::size_t cycle_index_ = 0;
+    bool cycle_started_ = false;
+    float hold_remaining_s_ = 0.0f;
+    float switch_duration_s_ = 0.0f;
+    float switch_elapsed_s_ = 0.0f;
+    CruiseTransformMode switch_from_ = CruiseTransformMode::split_wing;
+    CruiseTransformMode render_mode_ = CruiseTransformMode::split_wing;
+    float mode_strength_ = 1.0f;
 };
 
 } // namespace satnav

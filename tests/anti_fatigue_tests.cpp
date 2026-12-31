@@ -431,6 +431,120 @@ int main() {
                 "master switch restores original trace");
     }
 
+    // 6. Random mode order, nonlinear reassembly and interruption during a switch.
+    {
+        AntiFatigueController controller;
+        AntiFatigueConfig config;
+        auto& ct = config.cruise_transform;
+        ct.mode = CruiseTransformMode::split_wing | CruiseTransformMode::unzip | CruiseTransformMode::condense;
+        ct.enter_delay_s = 0.0f;
+        ct.wave_speed_mps = 100.0f;
+        ct.transition_s = 0.1f;
+        ct.hold_min_s = ct.hold_max_s = 2.0f;
+        ct.switch_min_s = ct.switch_max_s = 2.0f;
+        ct.center_thread = false;
+        AntiFatigueInput input;
+        input.speed_mps = 22.0f;
+        const auto frame = [&](float dt) {
+            input.dt_seconds = dt;
+            auto segs = straight(12.0f);
+            controller.process(segs, input, config, 0, 1.0f);
+            return segs;
+        };
+        const auto mode = [](const std::vector<Segment>& segs) {
+            if (segs.front().shape == SegmentShape::left_wing) return CruiseTransformMode::split_wing;
+            if (segs.size() == 2) return CruiseTransformMode::condense;
+            return CruiseTransformMode::unzip;
+        };
+        const auto amplitude = [&](const std::vector<Segment>& segs, CruiseTransformMode m) {
+            return m == CruiseTransformMode::condense ? segs.front().extra_lift_m / ct.condense_lift_m
+                : std::abs(segs.front().start.x) / ct.split_offset_m;
+        };
+        auto segs = frame(0.215f); // 11.5 m trace + 10 m easing ramp.
+        auto current = mode(segs);
+        auto visited = current;
+        for (int i = 0; i < 3; ++i) {
+            segs = frame(2.25f);
+            require(controller.cruise_active() && near(amplitude(segs, current), 0.896484375f, 0.005f),
+                    "outgoing shape follows quintic easing during the random-duration switch");
+            segs = frame(0.75f);
+            require(segs.size() == 12 && std::all_of(segs.begin(), segs.end(), [](const Segment& s) {
+                return s.shape == SegmentShape::full && near(s.start.x, 0.0f) && near(s.extra_lift_m, 0.0f);
+            }), "all modes pass smoothly through centered arrows at the switch midpoint");
+            segs = frame(1.0f);
+            const auto next = mode(segs);
+            require(next != current && near(amplitude(segs, next), 1.0f), "switch completes in a different enabled mode");
+            if (i < 2) visited = visited | next;
+            current = next;
+        }
+        require(visited == ct.mode, "each enabled mode is visited in every shuffled cycle");
+        segs = frame(2.25f);
+        const float before_interrupt = amplitude(segs, current);
+        input.speed_mps = 0.0f;
+        segs = frame(0.025f);
+        require(!controller.cruise_active() && amplitude(segs, current) < before_interrupt &&
+                amplitude(segs, current) > 0.0f, "cruise interruption fades the currently displayed shape");
+        segs = frame(0.1f);
+        require(segs.size() == 12 && segs.front().shape == SegmentShape::full && near(segs.front().start.x, 0.0f),
+                "interruption during switching returns to the ordinary trace");
+    }
+
+    // 7. Both hold and switch times stay in their independently configured random ranges.
+    {
+        AntiFatigueController controller;
+        AntiFatigueConfig config;
+        auto& ct = config.cruise_transform;
+        ct.mode = CruiseTransformMode::split_wing | CruiseTransformMode::unzip;
+        ct.enter_delay_s = 0.0f;
+        ct.wave_speed_mps = 100.0f;
+        ct.transition_s = 0.1f;
+        ct.center_thread = false;
+        ct.hold_min_s = 0.3f;
+        ct.hold_max_s = 0.8f;
+        ct.switch_min_s = 0.2f;
+        ct.switch_max_s = 0.5f;
+        AntiFatigueInput input;
+        input.speed_mps = 22.0f;
+        input.dt_seconds = 0.215f;
+        auto segs = straight(12.0f);
+        controller.process(segs, input, config, 0, 1.0f);
+
+        constexpr float step = 0.005f;
+        float hold = 0.0f, switching = 0.0f;
+        bool full = true;
+        int completed = 0;
+        float first_hold = 0.0f, first_switch = 0.0f;
+        bool varied_hold = false, varied_switch = false;
+        for (int frame = 0; frame < 4000 && completed < 12; ++frame) {
+            input.dt_seconds = step;
+            segs = straight(12.0f);
+            controller.process(segs, input, config, 0, 1.0f);
+            const bool now_full = std::abs(segs.front().start.x) >= ct.split_offset_m * 0.9995f;
+            if (full) {
+                hold += step;
+                if (!now_full) {
+                    require(hold >= ct.hold_min_s - 0.03f && hold <= ct.hold_max_s + 0.04f,
+                            "random hold stays within configured range");
+                    if (completed == 0) first_hold = hold;
+                    else varied_hold |= std::abs(hold - first_hold) > step * 2;
+                    hold = 0.0f;
+                }
+            } else {
+                switching += step;
+                if (now_full) {
+                    require(switching >= ct.switch_min_s - 0.04f && switching <= ct.switch_max_s + step,
+                            "random switch stays within configured range");
+                    if (completed == 0) first_switch = switching;
+                    else varied_switch |= std::abs(switching - first_switch) > step * 2;
+                    switching = 0.0f;
+                    ++completed;
+                }
+            }
+            full = now_full;
+        }
+        require(completed == 12 && varied_hold && varied_switch, "independently randomized holds and switches vary over time");
+    }
+
     std::cout << "Anti-fatigue and cruise transform tests passed\n";
     return 0;
 }

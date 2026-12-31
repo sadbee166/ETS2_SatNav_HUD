@@ -7,6 +7,9 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 add_library(satnav_core STATIC src/route/route.cpp src/route/audio_wave.cpp src/route/anti_fatigue.cpp)
 target_include_directories(satnav_core PUBLIC src)
+if(MSVC)
+    target_compile_options(satnav_core PRIVATE /utf-8)
+endif()
 
 enable_testing()
 add_executable(satnav_tests tests/route_tests.cpp)

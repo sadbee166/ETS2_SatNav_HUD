@@ -1,9 +1,11 @@
 #include "route/anti_fatigue.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <random>
 
 namespace satnav {
 namespace {
@@ -17,6 +19,19 @@ constexpr float kGlowReleaseDurationS = 0.25f;
 float smoothstep(float progress) {
     const float t = std::clamp(progress, 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
+}
+
+float smootherstep(float t) {
+    return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
+}
+
+std::mt19937& cruise_random() {
+    static thread_local std::mt19937 random(std::random_device{}());
+    return random;
+}
+
+float random_duration(float minimum, float maximum) {
+    return std::uniform_real_distribution<float>(minimum, maximum)(cruise_random());
 }
 
 float sweep_intensity(float phase) {
@@ -66,6 +81,59 @@ float signed_lateral_offset(Point truck, std::span<const Point> path) {
 
 void AntiFatigueController::reset() {
     *this = {};
+}
+
+void AntiFatigueController::start_cycle(const CruiseTransformConfig& config) {
+    cycle_modes_ = config.mode;
+    cycle_count_ = 0;
+    for (const auto mode : cruise_transform_modes) {
+        if (has_cruise_mode(config.mode, mode)) cycle_order_[cycle_count_++] = mode;
+    }
+    std::shuffle(cycle_order_.begin(), cycle_order_.begin() + cycle_count_, cruise_random());
+    cycle_index_ = 0;
+    cycle_started_ = false;
+    render_mode_ = cycle_order_[0];
+    mode_strength_ = 1.0f;
+    hold_remaining_s_ = random_duration(config.hold_min_s, config.hold_max_s);
+    switch_duration_s_ = switch_elapsed_s_ = 0.0f;
+}
+
+void AntiFatigueController::advance_cycle(float dt, const CruiseTransformConfig& config) {
+    while (dt > 0.0f) {
+        if (switch_duration_s_ > 0.0f) {
+            const float remaining = switch_duration_s_ - switch_elapsed_s_;
+            if (dt < remaining) {
+                switch_elapsed_s_ += dt;
+                const float progress = switch_elapsed_s_ / switch_duration_s_;
+                // Rejoin the original arrows at the midpoint, then unfold the new mode.
+                // 在中点恢复原始箭头，随后展开为下一种模式。
+                render_mode_ = progress < 0.5f ? switch_from_ : cycle_order_[cycle_index_];
+                mode_strength_ = smootherstep(std::abs(2.0f * progress - 1.0f));
+                return;
+            }
+            dt -= remaining;
+            switch_duration_s_ = switch_elapsed_s_ = 0.0f;
+            render_mode_ = cycle_order_[cycle_index_];
+            mode_strength_ = 1.0f;
+            hold_remaining_s_ = random_duration(config.hold_min_s, config.hold_max_s);
+        } else if (dt < hold_remaining_s_) {
+            hold_remaining_s_ -= dt;
+            return;
+        } else {
+            dt -= hold_remaining_s_;
+            switch_from_ = render_mode_;
+            if (++cycle_index_ == cycle_count_) {
+                std::shuffle(cycle_order_.begin(), cycle_order_.begin() + cycle_count_, cruise_random());
+                if (cycle_order_[0] == switch_from_) {
+                    const auto other = std::uniform_int_distribution<std::size_t>(1, cycle_count_ - 1)(cruise_random());
+                    std::swap(cycle_order_[0], cycle_order_[other]);
+                }
+                cycle_index_ = 0;
+            }
+            switch_duration_s_ = random_duration(config.switch_min_s, config.switch_max_s);
+            switch_elapsed_s_ = 0.0f;
+        }
+    }
 }
 
 void AntiFatigueController::process(std::vector<Segment>& segments, const AntiFatigueInput& input,
@@ -168,8 +236,30 @@ void AntiFatigueController::process(std::vector<Segment>& segments, const AntiFa
     // 3. Spatial wavefront progression & smooth reverse easing.
     const float transition_s = std::max(0.001f, ct.transition_s);
     const float ramp_m = std::max(0.001f, ct.wave_speed_mps * transition_s);
+    const bool multiple_modes = !std::has_single_bit(static_cast<unsigned>(ct.mode));
+    if (!multiple_modes) {
+        render_mode_ = ct.mode;
+        mode_strength_ = 1.0f;
+        cycle_count_ = 0;
+    }
     if (cruise_active_) {
+        const float previous_wave_front = wave_front_m_;
         wave_front_m_ = std::min(wave_front_m_ + ct.wave_speed_mps * wave_dt, 10000.0f);
+        if (multiple_modes) {
+            if (cycle_count_ == 0 || cycle_modes_ != ct.mode || (!was_active && collapse_scale_ == 0.0f)) {
+                start_cycle(ct);
+            }
+            if (cycle_started_) {
+                advance_cycle(wave_dt, ct);
+            } else {
+                const float until_full = std::max(0.0f, (segments.back().center_distance_m + ramp_m - previous_wave_front) /
+                                                         ct.wave_speed_mps);
+                if (wave_dt >= until_full) {
+                    cycle_started_ = true;
+                    advance_cycle(wave_dt - until_full, ct);
+                }
+            }
+        }
         if (collapse_scale_ > 0.0f) {
             collapse_scale_ = std::max(0.0f, collapse_scale_ - dt / transition_s);
         }
@@ -207,7 +297,7 @@ void AntiFatigueController::process(std::vector<Segment>& segments, const AntiFa
 
     // 4. Apply drift glow and cruise transform.
     std::vector<Segment> out;
-    const std::size_t reserve_mult = (ct.mode == CruiseTransformMode::split_wing ? 2 : 1) +
+    const std::size_t reserve_mult = (render_mode_ == CruiseTransformMode::split_wing ? 2 : 1) +
                                      (ct.center_thread ? 1 : 0) +
                                      (drifting ? 1 : 0);
     out.reserve(segments.size() * reserve_mult);
@@ -226,7 +316,7 @@ void AntiFatigueController::process(std::vector<Segment>& segments, const AntiFa
         const bool transformable = transform_visible &&
                                    seg.band != SegmentBand::yellow &&
                                    seg.band != SegmentBand::red;
-        const float t = transformable ? progress_at(distance) : 0.0f;
+        const float t = transformable ? progress_at(distance) * mode_strength_ : 0.0f;
         if (t <= 0.001f) {
             if (apply_drift) {
                 seg.drift_glow_offset_m = glow_offset;
@@ -252,7 +342,7 @@ void AntiFatigueController::process(std::vector<Segment>& segments, const AntiFa
         }
 
         const std::int64_t world_idx = first_piece_index + static_cast<std::int64_t>(i);
-        switch (ct.mode) {
+        switch (render_mode_) {
         case CruiseTransformMode::split_wing: {
             const float offset = ct.split_offset_m * t;
             const float roll = roll_max_rad * t;
@@ -279,8 +369,8 @@ void AntiFatigueController::process(std::vector<Segment>& segments, const AntiFa
         }
         case CruiseTransformMode::condense: {
             const std::int64_t mod = ((world_idx % stride) + stride) % stride;
+            seg.extra_lift_m += ct.condense_lift_m * t;
             if (mod == 0) {
-                seg.extra_lift_m += ct.condense_lift_m * t;
                 out.push_back(seg);
             } else if (t < 0.99f) {
                 const std::size_t steps_to_gate = static_cast<std::size_t>(stride - mod);

@@ -85,6 +85,8 @@ arrow_interval_m = 1.00
 | `unzip` | 相邻箭头交替向车道左右两侧移动 |
 | `condense` | 箭头聚合为间隔分布的节奏标记 |
 
+在 `mode` 中以逗号分隔多个模式，例如 `mode = split_wing, unzip, condense`，即可按随机顺序轮换。通过 `hold_min_s` 和 `hold_max_s` 设置每种模式的随机保持时间范围，通过 `switch_min_s` 和 `switch_max_s` 设置每次非线性平滑切换的随机时长范围。仅设置一种模式时，巡航期间将始终保持该模式。
+
 前方出现变道、转弯等导航动作，或转向幅度过大、车速下降、触发车道偏离提示时，轨迹会平滑恢复正常形态。在 `[cruise_transform]` 中将 `enabled` 设为 `0` 可关闭此功能。
 
 ## 一键部署

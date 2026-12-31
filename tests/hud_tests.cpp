@@ -590,6 +590,26 @@ void test_hud_config_parse_and_roundtrip() {
     CHECK(bad_ct.driving_line.anti_fatigue.cruise_transform.mode == satnav::CruiseTransformMode::split_wing);
     CHECK(bad_ct.driving_line.anti_fatigue.cruise_transform.condense_stride == 6);
 
+    std::string multi_ct_report;
+    const auto multi_ct = hud::parse_hud_config(
+        "[cruise_transform]\nmode=split_wing, unzip, condense, unzip\n"
+        "hold_min_s=4\nhold_max_s=9\nswitch_min_s=1.5\nswitch_max_s=3\n", &multi_ct_report);
+    CHECK(multi_ct_report.empty());
+    const auto multi_saved = hud::parse_hud_config(hud::format_hud_config(multi_ct));
+    const auto& multi = multi_saved.driving_line.anti_fatigue.cruise_transform;
+    CHECK(multi.mode == (satnav::CruiseTransformMode::split_wing | satnav::CruiseTransformMode::unzip |
+                         satnav::CruiseTransformMode::condense));
+    CHECK(near(multi.hold_min_s, 4.0f) && near(multi.hold_max_s, 9.0f));
+    CHECK(near(multi.switch_min_s, 1.5f) && near(multi.switch_max_s, 3.0f));
+    const auto invalid_modes = hud::parse_hud_config("[cruise_transform]\nmode=unzip, bogus\n", &multi_ct_report);
+    CHECK(multi_ct_report.find("cruise_transform.mode") != std::string::npos);
+    CHECK(invalid_modes.driving_line.anti_fatigue.cruise_transform.mode == satnav::CruiseTransformMode::split_wing);
+    const auto reversed_times = hud::parse_hud_config(
+        "[cruise_transform]\nhold_min_s=12\nhold_max_s=2\nswitch_min_s=1.5\nswitch_max_s=0.1\n");
+    const auto& reversed = reversed_times.driving_line.anti_fatigue.cruise_transform;
+    CHECK(near(reversed.hold_min_s, 12.0f) && near(reversed.hold_max_s, 12.0f));
+    CHECK(near(reversed.switch_min_s, 1.5f) && near(reversed.switch_max_s, 1.5f));
+
     // Retired keys from older INIs are silently skipped without parse warnings.
     std::string legacy_fatigue_report;
     const auto old_drift = hud::parse_hud_config(

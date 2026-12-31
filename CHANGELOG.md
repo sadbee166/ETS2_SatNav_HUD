@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Cycle through multiple enabled cruise transformations in shuffled order with random hold times and quintic-eased transitions of random duration.
 - Add a configurable Windows media playback panel with album art and an audio spectrum visualizer.
 - Keep lane-drift alerts visible alongside cruise driving-line transformations.
 - Install the supplied configuration alongside the game executable while preserving existing settings.
