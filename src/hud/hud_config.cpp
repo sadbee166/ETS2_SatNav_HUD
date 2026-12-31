@@ -292,6 +292,12 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "; Arrow length presets in meters (0.45, 0.90, 1.35 and 1.80).\n"
         << "; 箭头长度预设，单位为米（0.45、0.90、1.35、1.80）。\n"
         << "arrow_length_m = " << clamped.driving_line.arrow_length_m << "\n"
+        << "; Height above the route surface in meters.\n"
+        << "; 路面引导线高度，单位为米。\n"
+        << "road_offset_m = " << std::setprecision(3) << clamped.driving_line.road_offset_m << "\n"
+        << "; Driving-line brightness in linear HDR scene units before exposure.\n"
+        << "; 曝光前线性 HDR 场景中的引导线亮度。\n"
+        << "world_luminance = " << clamped.driving_line.world_luminance << "\n"
         << "; Arrow spacing in meters (minimum 0.50).\n"
         << "; 箭头间距，单位为米（最小值 0.50）。\n"
         << "arrow_interval_m = " << std::setprecision(3) << clamped.driving_line.arrow_interval_m << "\n"
@@ -389,7 +395,7 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     std::string section;
 
     constexpr std::uint64_t kAllKnownKeysMask =
-        (1ull << (38 + fatigue_key_count + cruise_transform_key_count)) - 1ull;
+        (1ull << (40 + fatigue_key_count + cruise_transform_key_count)) - 1ull;
     constexpr std::uint64_t kNewAudioKeysMask =
         (1ull << 30) | (1ull << 31) | (1ull << 32) | (1ull << 33) | (1ull << 34) |
         (1ull << 35) | (1ull << 36) | (1ull << 37);
@@ -538,6 +544,13 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
                 (meters == 0.45f || meters == 0.90f || meters == 1.35f || meters == 1.80f))
                 cfg.driving_line.arrow_length_m = meters;
             else problems << " invalid arrow length for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.road_offset_m" || id == "driving_line.world_luminance") {
+            const bool offset = id == "driving_line.road_offset_m";
+            seen_keys |= 1ull << (38 + fatigue_key_count + cruise_transform_key_count + (offset ? 0 : 1));
+            float value;
+            if (parse_float_strict(val, value) && std::isfinite(value) && value >= 0.0f)
+                (offset ? cfg.driving_line.road_offset_m : cfg.driving_line.world_luminance) = value;
+            else problems << " invalid world driving line value for '" << id << "': '" << val << "';";
         } else if (id == "driving_line.arrow_interval_m") {
             seen_keys |= 1u << 19;
             float meters;

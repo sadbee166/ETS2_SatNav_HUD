@@ -838,9 +838,36 @@ void test_hud_config_color_palette() {
     std::filesystem::remove(tmp, ec);
 }
 
+void test_world_pass_gate() {
+    hud::WorldPassGate gate;
+    int world_depth, mirror_depth, world_color, mirror_color;
+    CHECK(!gate.claim(&world_color, &world_depth, true));
+    gate.observe_depth(&world_depth);
+    gate.observe_composition(&mirror_color, &mirror_depth);
+    CHECK(!gate.claim(&mirror_color, &mirror_depth, true));
+    gate.observe_composition(&world_color, &world_depth);
+    CHECK(!gate.claim(&world_color, &world_depth, false)); // cab viewport
+    CHECK(!gate.claim(&mirror_color, &world_depth, true));
+    CHECK(!gate.claim(&world_color, &mirror_depth, true));
+    CHECK(gate.claim(&world_color, &world_depth, true));
+    CHECK(!gate.claim(&world_color, &world_depth, true));
+    gate.reset();
+    CHECK(!gate.claim(&world_color, &world_depth, true));
+    gate.observe_depth(&world_depth);
+    gate.observe_composition(&world_color, &world_depth);
+    CHECK(gate.claim(&world_color, &world_depth, true));
+}
+
 } // namespace
 
 int main() {
+    test_world_pass_gate();
+    const auto line_cfg = hud::parse_hud_config("[driving_line]\nroad_offset_m=0.04\nworld_luminance=0.015\n");
+    CHECK(near(line_cfg.driving_line.road_offset_m, 0.04f));
+    CHECK(near(line_cfg.driving_line.world_luminance, 0.015f));
+    const auto line_saved = hud::parse_hud_config(hud::format_hud_config(line_cfg));
+    CHECK(near(line_saved.driving_line.road_offset_m, 0.04f));
+    CHECK(near(line_saved.driving_line.world_luminance, 0.015f));
     test_gear_and_nav_formatting();
     test_speed_tape_and_overspeed();
     test_rpm_and_shift_lights();

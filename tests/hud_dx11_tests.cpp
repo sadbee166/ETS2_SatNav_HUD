@@ -127,6 +127,86 @@ int main(int argc, char** argv) try {
                                       D3D11_SDK_VERSION, &device, nullptr, &context)),
           "Create D3D11 device");
 
+    if (argc == 3 && std::string_view(argv[1]) == "--world-fixture") {
+        // Replay the capture's actual PS bytecode through MinHook, with small
+        // synthetic attachment sets. Keep native binaries outside the repository.
+        check(MH_Initialize() == MH_OK, "Initialize world pass hooks");
+        hud::Dx11CabCapture capture;
+        check(capture.install(), "Install world pass hooks");
+        auto shader = [&](const char* file) {
+            std::ifstream stream(std::filesystem::path(argv[2]) / file, std::ios::binary);
+            std::vector<char> bytes((std::istreambuf_iterator<char>(stream)), {});
+            ComPtr<ID3D11PixelShader> ps;
+            check(!bytes.empty() && SUCCEEDED(device->CreatePixelShader(bytes.data(), bytes.size(), nullptr, &ps)),
+                  "Load captured world shader");
+            return ps;
+        };
+        auto depth_ps = shader("main_depth.cso");
+        auto compose_ps = shader("composition.cso");
+        auto forward_ps = shader("forward.cso");
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = kWidth; desc.Height = kHeight; desc.MipLevels = 1; desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+        desc.SampleDesc.Count = 1; desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        ComPtr<ID3D11Texture2D> depth_tex, mirror_tex;
+        ComPtr<ID3D11DepthStencilView> dsv, ao_dsv, mirror_dsv;
+        check(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &depth_tex)), "Create world DSV texture");
+        check(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &mirror_tex)), "Create mirror DSV texture");
+        check(SUCCEEDED(device->CreateDepthStencilView(depth_tex.Get(), nullptr, &dsv)), "Create world DSV");
+        D3D11_DEPTH_STENCIL_VIEW_DESC ao_dsv_desc{};
+        ao_dsv_desc.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+        ao_dsv_desc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        ao_dsv_desc.Flags = D3D11_DSV_READ_ONLY_DEPTH;
+        check(SUCCEEDED(device->CreateDepthStencilView(depth_tex.Get(), &ao_dsv_desc, &ao_dsv)), "Create distinct AO DSV over world depth");
+        check(SUCCEEDED(device->CreateDepthStencilView(mirror_tex.Get(), nullptr, &mirror_dsv)), "Create mirror DSV");
+        auto ao_tex = create_rt_texture(device.Get(), kWidth, kHeight, DXGI_FORMAT_R16_FLOAT);
+        auto color_tex = create_rt_texture(device.Get(), kWidth, kHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        ComPtr<ID3D11RenderTargetView> ao, color;
+        check(SUCCEEDED(device->CreateRenderTargetView(ao_tex.Get(), nullptr, &ao)), "Create AO target");
+        check(SUCCEEDED(device->CreateRenderTargetView(color_tex.Get(), nullptr, &color)), "Create composition target");
+        D3D11_BUFFER_DESC cb_desc{};
+        cb_desc.ByteWidth = 256; cb_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        ComPtr<ID3D11Buffer> cb;
+        check(SUCCEEDED(device->CreateBuffer(&cb_desc, nullptr, &cb)), "Create native VS buffer");
+        auto* cb_ptr = cb.Get();
+        context->VSSetConstantBuffers(0, 1, &cb_ptr);
+        static unsigned calls = 0;
+        capture.set_world_pass_callback(+[](ID3D11DeviceContext* c) {
+            ++calls;
+            c->DrawInstanced(0, 0, 0, 0); // recursion through the installed hook
+            return true;
+        });
+        auto draw = [&](ID3D11PixelShader* ps, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* depth,
+                        float min_depth, float max_depth) {
+            const D3D11_VIEWPORT vp{0, 0, float(kWidth), float(kHeight), min_depth, max_depth};
+            context->RSSetViewports(1, &vp);
+            context->OMSetRenderTargets(1, &rtv, depth);
+            context->PSSetShader(ps, nullptr, 0);
+            context->DrawIndexed(0, 0, 0);
+        };
+        draw(forward_ps.Get(), color.Get(), dsv.Get(), 0.01f, 0.9f);
+        check(calls == 0, "No injection before native composition");
+        draw(depth_ps.Get(), ao.Get(), ao_dsv.Get(), 0, 1);
+        draw(compose_ps.Get(), color.Get(), mirror_dsv.Get(), 0, 1);
+        draw(forward_ps.Get(), color.Get(), mirror_dsv.Get(), 0.01f, 0.9f);
+        check(calls == 0, "Reject mismatched mirror depth");
+        draw(compose_ps.Get(), color.Get(), dsv.Get(), 0, 1);
+        draw(forward_ps.Get(), color.Get(), dsv.Get(), 0.9f, 1);
+        check(calls == 0, "Reject cab viewport");
+        draw(forward_ps.Get(), color.Get(), dsv.Get(), 0.01f, 0.9f);
+        draw(forward_ps.Get(), color.Get(), dsv.Get(), 0.01f, 0.9f);
+        check(calls == 1, "Inject exactly once without recursive capture");
+        capture.end_frame(context.Get());
+        draw(depth_ps.Get(), ao.Get(), ao_dsv.Get(), 0, 1);
+        draw(compose_ps.Get(), color.Get(), dsv.Get(), 0, 1);
+        draw(forward_ps.Get(), color.Get(), dsv.Get(), 0.01f, 0.9f);
+        check(calls == 2, "Rearm injection on next frame");
+        capture.shutdown();
+        MH_Uninitialize();
+        std::cout << "Capture-derived world pass hooks passed.\n";
+        return 0;
+    }
+
     if (argc == 2) {
         // Optional integration check with the locally captured ETS2 DXBC files.
         // No captured game shader binaries need to be bundled with the HUD.
@@ -510,236 +590,108 @@ int main(int argc, char** argv) try {
         cam.rotation = hud::quat_from_euler_yxz(0.0f, -0.15f, 0.0f);
         cam.projection = hud::make_perspective_rh_zo(1.1f, static_cast<float>(kWidth) / kHeight, 0.5f, 200.0f);
 
-        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
-        check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dl_frame, cam),
-              "Render GPU instanced driving lines");
-        UINT pitch = 0;
-        const auto dl_px = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
-        std::size_t dl_lit = 0;
-        for (UINT y = 0; y < kHeight; ++y) {
-            const auto* row = dl_px.data() + y * pitch;
-            for (UINT x = 0; x < kWidth; ++x)
-                if (row[x * 4 + 0] > 8 || row[x * 4 + 1] > 8 || row[x * 4 + 2] > 8) ++dl_lit;
-        }
-        check(dl_lit > 100, "GPU instanced driving lines illuminate pixels");
-
-        // Depth occlusion test: clear depth to 0.0 (everything closer than driving lines) -> 0 lit pixels.
+        // Native world projection from sharp TAA capture event 12517. The
+        // model is translated and rotated; its transform must cancel out.
+        float native[32]{
+            -0.999780774f, 0.00019473332f, -0.0209235810f, -9.58584595f,
+            -0.00163753424f, 0.996161699f, 0.0875166282f, 1.21333718f,
+             0.0208603144f, 0.0875317231f, -0.995942950f, -44.4285774f,
+             0,0,0,1,
+            -0.629187822f, 0.000118547882f, -0.0131221861f, -6.03057909f,
+            -0.00182738120f, 1.11452484f, 0.0976895839f, 1.34748971f,
+             0.00000260735032f, 0.0000109406739f, -0.000124483850f, 0.194471821f,
+            -0.0208603144f, -0.0875317231f, 0.995942950f, 44.4285774f,
+        };
+        D3D11_BUFFER_DESC cb_desc{};
+        cb_desc.ByteWidth = sizeof(native);
+        cb_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        ComPtr<ID3D11Buffer> native_cb;
+        D3D11_SUBRESOURCE_DATA native_init{native, 0, 0};
+        check(SUCCEEDED(device->CreateBuffer(&cb_desc, &native_init, &native_cb)), "Create native VS b0");
+        ID3D11Buffer* native_ptr = native_cb.Get();
+        context->VSSetConstantBuffers(0, 1, &native_ptr);
+        context->VSSetConstantBuffers(1, 1, &native_ptr);
+        context->PSSetConstantBuffers(1, 1, &native_ptr);
+        auto world_tex = create_rt_texture(device.Get(), kWidth, kHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        ComPtr<ID3D11RenderTargetView> world_rtv;
+        check(SUCCEEDED(device->CreateRenderTargetView(world_tex.Get(), nullptr, &world_rtv)), "Create scene HDR RTV");
         D3D11_TEXTURE2D_DESC dtd{};
         dtd.Width = kWidth;
         dtd.Height = kHeight;
         dtd.MipLevels = 1;
         dtd.ArraySize = 1;
-        dtd.Format = DXGI_FORMAT_R24G8_TYPELESS;
+        dtd.Format = DXGI_FORMAT_R32G8X24_TYPELESS;
         dtd.SampleDesc.Count = 1;
-        dtd.Usage = D3D11_USAGE_DEFAULT;
-        dtd.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+        dtd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
         ComPtr<ID3D11Texture2D> depth_tex;
         ComPtr<ID3D11DepthStencilView> depth_dsv;
-        check(SUCCEEDED(device->CreateTexture2D(&dtd, nullptr, &depth_tex)), "Create depth texture");
-        D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{};
-        dsvd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
-        dsvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
-        check(SUCCEEDED(device->CreateDepthStencilView(depth_tex.Get(), &dsvd, &depth_dsv)), "Create depth DSV");
-        context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
-
-        hud::SceneDepthSnapshot depth_snap{};
-        depth_snap.depth_texture = depth_tex.Get();
-        depth_snap.depth_func = D3D11_COMPARISON_LESS_EQUAL;
-        depth_snap.clear_depth = 1.0f;
-        depth_snap.has_clear_depth = true;
-        depth_snap.valid = true;
-        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
-        check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dl_frame, cam, depth_snap),
-              "Render GPU driving lines with occluding depth buffer");
-        const auto occ_px = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
-        std::size_t occ_lit = 0;
-        for (UINT y = 0; y < kHeight; ++y) {
-            const auto* row = occ_px.data() + y * pitch;
-            for (UINT x = 0; x < kWidth; ++x)
-                if (row[x * 4 + 0] > 8 || row[x * 4 + 1] > 8 || row[x * 4 + 2] > 8) ++occ_lit;
-        }
-        check(occ_lit == 0, "Depth buffer occludes driving lines behind closer geometry");
-
-        // Reversed-Z depth test with standard-Z camera.projection (auto-flips Z_ndc = 1 - Z_ndc).
-        context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0); // far plane in reversed-Z
-        hud::SceneDepthSnapshot rev_snap{};
-        rev_snap.depth_texture = depth_tex.Get();
-        rev_snap.depth_func = D3D11_COMPARISON_GREATER_EQUAL;
-        rev_snap.clear_depth = 0.0f;
-        rev_snap.has_clear_depth = true;
-        rev_snap.valid = true;
-        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
-        check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dl_frame, cam, rev_snap),
-              "Render GPU driving lines against reversed-Z far depth");
-        const auto rev_far_px = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
-        std::size_t rev_far_lit = 0;
-        for (UINT y = 0; y < kHeight; ++y) {
-            const auto* row = rev_far_px.data() + y * pitch;
-            for (UINT x = 0; x < kWidth; ++x)
-                if (row[x * 4 + 0] > 8 || row[x * 4 + 1] > 8 || row[x * 4 + 2] > 8) ++rev_far_lit;
-        }
-        check(rev_far_lit > 100, "Reversed-Z far depth lets driving lines render");
-
-        context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0); // near plane in reversed-Z
-        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
-        check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dl_frame, cam, rev_snap),
-              "Render GPU driving lines against reversed-Z near depth");
-        const auto rev_near_px = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
-        std::size_t rev_near_lit = 0;
-        for (UINT y = 0; y < kHeight; ++y) {
-            const auto* row = rev_near_px.data() + y * pitch;
-            for (UINT x = 0; x < kWidth; ++x)
-                if (row[x * 4 + 0] > 8 || row[x * 4 + 1] > 8 || row[x * 4 + 2] > 8) ++rev_near_lit;
-        }
-        check(rev_near_lit == 0, "Reversed-Z near depth occludes driving lines");
-
-        // Separate cab-interior overlay depth pass: world depth is far (0.0), cab overlay has geometry (0.5 != 0.0).
-        ComPtr<ID3D11Texture2D> ov_tex;
-        ComPtr<ID3D11DepthStencilView> ov_dsv;
-        check(SUCCEEDED(device->CreateTexture2D(&dtd, nullptr, &ov_tex)), "Create overlay depth texture");
-        check(SUCCEEDED(device->CreateDepthStencilView(ov_tex.Get(), &dsvd, &ov_dsv)), "Create overlay depth DSV");
-        context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
-        context->ClearDepthStencilView(ov_dsv.Get(), D3D11_CLEAR_DEPTH, 0.5f, 0);
-        rev_snap.overlay_depth_texture = ov_tex.Get();
-        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
-        check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dl_frame, cam, rev_snap),
-              "Render GPU driving lines with occluding cab overlay depth");
-        const auto ov_px = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
-        std::size_t ov_lit = 0;
-        for (UINT y = 0; y < kHeight; ++y) {
-            const auto* row = ov_px.data() + y * pitch;
-            for (UINT x = 0; x < kWidth; ++x)
-                if (row[x * 4 + 0] > 8 || row[x * 4 + 1] > 8 || row[x * 4 + 2] > 8) ++ov_lit;
-        }
-        check(ov_lit == 0, "Cab overlay depth pass occludes driving lines");
-        // Distant arrow (d = 10m) against infinite-far reversed-Z depth at d_road = 11.5m
-        // with finite-far camera.projection (near=0.5, far=40):
-        // finite-far (1 - z_std) gives z = 0.5/10 - 0.5/40 = 0.0375 < 0.5/11.5 = 0.0435 (occluded),
-        // while infinite-far conversion gives z = 0.5/10 = 0.0500 > 0.0435 (visible).
-        {
-            std::vector<satnav::Segment> far_segs;
-            satnav::Segment fs{};
-            fs.start = {0.0f, 0.0f, -9.0f};
-            fs.end = {0.0f, 0.0f, -11.0f};
-            fs.center_distance_m = 10.0f;
-            far_segs.push_back(fs);
-            const auto far_frame = hud::build_gpu_driving_line_frame(far_segs, wave, cfg);
-            hud::CameraSnapshot far_cam = cam;
-            far_cam.projection = hud::make_perspective_rh_zo(1.1f, static_cast<float>(kWidth) / kHeight, 0.5f, 40.0f);
-            context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, 0.5f / 11.5f, 0);
-            rev_snap.overlay_depth_texture = nullptr;
-            context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
-            check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, far_frame, far_cam, rev_snap),
-                  "Render distant driving line against infinite-far reversed-Z depth");
-            const auto far_px = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
-            std::size_t far_lit = 0;
+        check(SUCCEEDED(device->CreateTexture2D(&dtd, nullptr, &depth_tex)), "Create native depth texture");
+        D3D11_DEPTH_STENCIL_VIEW_DESC dsv_desc{};
+        dsv_desc.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+        dsv_desc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        check(SUCCEEDED(device->CreateDepthStencilView(depth_tex.Get(), &dsv_desc, &depth_dsv)), "Create native DSV");
+        auto* rtv = world_rtv.Get();
+        context->OMSetRenderTargets(1, &rtv, depth_dsv.Get());
+        const D3D11_VIEWPORT viewport{0, 0, float(kWidth), float(kHeight), 0.01f, 0.9f};
+        context->RSSetViewports(1, &viewport);
+        const FLOAT scene_clear[4]{0, 0, 0, 1};
+        auto draw_and_count = [&](const hud::DrivingLineFrame& frame, float depth_value, float* x_mean = nullptr) {
+            context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, depth_value, 0);
+            context->ClearRenderTargetView(world_rtv.Get(), scene_clear);
+            check(dl.render_world(frame, cam), "Draw on native world targets");
+            UINT pitch = 0;
+            const auto pixels = readback_texture(device.Get(), context.Get(), world_tex.Get(), &pitch);
+            std::size_t lit = 0;
+            float sum_x = 0;
             for (UINT y = 0; y < kHeight; ++y) {
-                const auto* row = far_px.data() + y * pitch;
-                for (UINT x = 0; x < kWidth; ++x)
-                    if (row[x * 4 + 0] > 8 || row[x * 4 + 1] > 8 || row[x * 4 + 2] > 8) ++far_lit;
-            }
-            check(far_lit > 0, "Distant driving line remains visible with infinite-far reversed-Z depth");
-        }
-        // Regression test: distant arrows (d = 50..70m, z_ndc <= 0.01) against ETS2's
-        // [0.01, 0.9] world depth range. With a [0, 1] viewport, z_arrow <= 0.01 fails
-        // against road depth 0.01 + 0.89*(0.5/75) = 0.0159 and vanishes; with [0.01, 0.9]
-        // it passes on both DSV and SRV depth paths while closer road/vehicle and cab
-        // interior ([0.9, 1.0]) depth still occlude it.
-        {
-            std::vector<satnav::Segment> dist_segs;
-            for (int z = -56; z >= -68; z -= 2) {
-                satnav::Segment ds{};
-                ds.start = {0.0f, 0.0f, static_cast<float>(z)};
-                ds.end = {0.0f, 0.0f, static_cast<float>(z - 2)};
-                ds.center_distance_m = static_cast<float>(-z + 1);
-                dist_segs.push_back(ds);
-            }
-            satnav::DrivingLine dist_cfg = cfg;
-            dist_cfg.arrow_length_m = 3.0f;
-            const auto dist_frame = hud::build_gpu_driving_line_frame(dist_segs, wave, dist_cfg);
-            hud::CameraSnapshot dist_cam = cam;
-            dist_cam.position = {0.0f, 6.0f, 0.0f};
-            dist_cam.projection = hud::make_perspective_rh_zo(0.55f, static_cast<float>(kWidth) / kHeight, 0.5f, 200.0f);
-
-            const float ets2_road_depth = 0.01f + 0.89f * (0.5f / 75.0f);
-            const float ets2_vehicle_depth = 0.01f + 0.89f * (0.5f / 40.0f);
-            const float ets2_cab_depth = 0.95f;
-
-            auto count_lit = [&]() {
-                const auto px = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
-                std::size_t lit = 0;
-                for (UINT y = 0; y < kHeight; ++y) {
-                    const auto* row = px.data() + y * pitch;
-                    for (UINT x = 0; x < kWidth; ++x)
-                        if (row[x * 4 + 0] > 8 || row[x * 4 + 1] > 8 || row[x * 4 + 2] > 8) ++lit;
+                const auto* row = reinterpret_cast<const std::uint16_t*>(pixels.data() + y*pitch);
+                for (UINT x = 0; x < kWidth; ++x) {
+                    check(row[4*x+3] == 0x3c00, "Preserve scene alpha");
+                    if (row[4*x] || row[4*x+1] || row[4*x+2]) { ++lit; sum_x += float(x); }
                 }
-                return lit;
-            };
-
-            // 1. DSV path: visible above distant road in captured [0.01, 0.9] viewport depth range
-            hud::SceneDepthSnapshot vp_snap = rev_snap;
-            vp_snap.depth_texture = depth_tex.Get();
-            vp_snap.overlay_depth_texture = nullptr;
-            vp_snap.min_depth = 0.01f;
-            vp_snap.max_depth = 0.9f;
-            vp_snap.has_viewport_depth = true;
-            context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, ets2_road_depth, 0);
-            context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
-            check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dist_frame, dist_cam, vp_snap),
-                  "Render distant arrows against captured [0.01, 0.9] DSV depth");
-            check(count_lit() > 0, "Distant arrows remain visible in captured [0.01, 0.9] DSV depth range");
-
-            // 2. DSV path: occluded by closer vehicle in captured [0.01, 0.9]
-            context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, ets2_vehicle_depth, 0);
-            context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
-            check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dist_frame, dist_cam, vp_snap),
-                  "Render distant arrows against closer vehicle DSV depth");
-            check(count_lit() == 0, "Closer vehicle depth occludes distant arrows");
-
-            // 3. DSV path: occluded by cab interior depth in [0.9, 1.0]
-            context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, ets2_cab_depth, 0);
-            context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
-            check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dist_frame, dist_cam, vp_snap),
-                  "Render distant arrows against cab [0.9, 1.0] DSV depth");
-            check(count_lit() == 0, "Cab [0.9, 1.0] depth range occludes driving lines");
-
-            // 4. DSV path: standard [0.0, 1.0] viewport occludes distant arrows behind a closer street car
-            // (regression: hardcoded MinDepth=0.01 inflated arrow Z above street cars at d=45m)
-            hud::SceneDepthSnapshot full_vp_snap = rev_snap;
-            full_vp_snap.depth_texture = depth_tex.Get();
-            full_vp_snap.overlay_depth_texture = nullptr;
-            full_vp_snap.min_depth = 0.0f;
-            full_vp_snap.max_depth = 1.0f;
-            full_vp_snap.has_viewport_depth = true;
-            const float full_vp_car_depth = 0.5f / 45.0f; // 0.0111 > 0.5/56 = 0.0089
-            context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, full_vp_car_depth, 0);
-            context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
-            check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dist_frame, dist_cam, full_vp_snap),
-                  "Render distant arrows against [0.0, 1.0] street-car DSV depth");
-            check(count_lit() == 0, "Closer street car occludes distant arrows when world viewport is [0.0, 1.0]");
-
-            // 5. SRV path (mismatched depth resolution, e.g. upscaled render target)
-            D3D11_TEXTURE2D_DESC srv_dtd = dtd;
-            srv_dtd.Width = kWidth / 2;
-            srv_dtd.Height = kHeight / 2;
-            ComPtr<ID3D11Texture2D> srv_depth_tex;
-            ComPtr<ID3D11DepthStencilView> srv_depth_dsv;
-            check(SUCCEEDED(device->CreateTexture2D(&srv_dtd, nullptr, &srv_depth_tex)), "Create half-res depth texture");
-            check(SUCCEEDED(device->CreateDepthStencilView(srv_depth_tex.Get(), &dsvd, &srv_depth_dsv)), "Create half-res depth DSV");
-
-            hud::SceneDepthSnapshot srv_snap = vp_snap;
-            srv_snap.depth_texture = srv_depth_tex.Get();
-            context->ClearDepthStencilView(srv_depth_dsv.Get(), D3D11_CLEAR_DEPTH, ets2_road_depth, 0);
-            context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
-            check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dist_frame, dist_cam, srv_snap),
-                  "Render distant arrows against captured [0.01, 0.9] SRV depth");
-            check(count_lit() > 0, "Distant arrows remain visible in captured [0.01, 0.9] SRV depth range");
-
-            context->ClearDepthStencilView(srv_depth_dsv.Get(), D3D11_CLEAR_DEPTH, ets2_vehicle_depth, 0);
-            context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
-            check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dist_frame, dist_cam, srv_snap),
-                  "Render distant arrows against closer vehicle SRV depth");
-            check(count_lit() == 0, "Closer vehicle SRV depth occludes distant arrows");
+            }
+            if (x_mean && lit) *x_mean = sum_x / float(lit);
+            return lit;
+        };
+        hud::DrivingLineFrame marker = dl_frame;
+        marker.instances.resize(1);
+        float marker_x = 0, shifted_x = 0;
+        check(draw_and_count(marker, 0.01f, &marker_x) > 0, "Single marker visible on world far depth");
+        // Camera-space road depth ~0.033; closer vehicle and cab must occlude.
+        check(draw_and_count(marker, 0.08f) == 0, "Closer geometry occludes marker");
+        check(draw_and_count(marker, 0.95f) == 0, "Cab depth occludes marker");
+        // Change the native projection center without changing the camera snapshot.
+        for (int i = 0; i < 4; ++i) native[16 + i] += 0.2f * native[8 + i];
+        context->UpdateSubresource(native_cb.Get(), 0, nullptr, native, 0, 0);
+        check(draw_and_count(marker, 0.01f, &shifted_x) > 0 && shifted_x < marker_x - 20.0f,
+              "Native projection jitter/center shifts the marker");
+        check(draw_and_count(dl_frame, 0.01f) > 0, "Full route renders in the native pass");
+        ComPtr<ID3D11RenderTargetView> restored_rtv;
+        ComPtr<ID3D11DepthStencilView> restored_dsv;
+        context->OMGetRenderTargets(1, &restored_rtv, &restored_dsv);
+        check(restored_rtv.Get() == rtv && restored_dsv.Get() == depth_dsv.Get(), "Restore native targets");
+        ComPtr<ID3D11Buffer> restored_b0, restored_b1, restored_ps_b1;
+        context->VSGetConstantBuffers(0, 1, &restored_b0);
+        context->VSGetConstantBuffers(1, 1, &restored_b1);
+        context->PSGetConstantBuffers(1, 1, &restored_ps_b1);
+        check(restored_b0.Get() == native_ptr && restored_b1.Get() == native_ptr && restored_ps_b1.Get() == native_ptr,
+              "Preserve native constant slots");
+        D3D11_VIEWPORT restored_vp{}; UINT vp_count = 1;
+        context->RSGetViewports(&vp_count, &restored_vp);
+        check(vp_count == 1 && restored_vp.MinDepth == viewport.MinDepth && restored_vp.MaxDepth == viewport.MaxDepth,
+              "Preserve native world viewport depth range");
+        // Verify depth remains exactly the supplied clear value after drawing.
+        context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, 0.01f, 0);
+        UINT depth_pitch = 0;
+        const auto before_depth = readback_texture(device.Get(), context.Get(), depth_tex.Get(), &depth_pitch);
+        check(dl.render_world(marker, cam), "Draw marker without writing depth");
+        const auto after_depth = readback_texture(device.Get(), context.Get(), depth_tex.Get(), &depth_pitch);
+        for (UINT y = 0; y < kHeight; ++y) {
+            for (UINT x = 0; x < kWidth; ++x) {
+                const auto i = y * depth_pitch + x * 8;
+                check(std::memcmp(before_depth.data() + i, after_depth.data() + i, 4) == 0,
+                      "Driving line leaves native depth unchanged");
+            }
         }
         dl.shutdown();
     }

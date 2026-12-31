@@ -6,7 +6,6 @@
 
 #include <string>
 
-#include "hud/dx11_driving_line_renderer.hpp"
 #include "hud/dx11_minimap_renderer.hpp"
 #include "hud/hud_model.hpp"
 #include "hud/hud_painter.hpp"
@@ -86,14 +85,6 @@ public:
                                      const HudPalette& palette = {});
 
     // Renders GPU-instanced 3D driving lines onto the swapchain backbuffer.
-    bool render_driving_line_to_swapchain(IDXGISwapChain* swap_chain,
-                                          const DrivingLineFrame& frame,
-                                          const CameraSnapshot& camera,
-                                          const SceneDepthSnapshot& depth = {},
-                                          std::string* error = nullptr,
-                                          ID3D11RenderTargetView* ui_coverage_rtv = nullptr,
-                                          DXGI_COLOR_SPACE_TYPE color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
-
     ID3D11DeviceContext* context() const { return context_.Get(); }
     ID3D11Device* device() const { return device_.Get(); }
 
@@ -138,7 +129,6 @@ private:
     ImGuiContext* imgui_ctx_ = nullptr;
     HudFonts fonts_{};
     Dx11MinimapRenderer minimap_renderer_;
-    Dx11DrivingLineRenderer driving_line_renderer_;
     const Minimap* pending_minimap_ = nullptr;
 };
 

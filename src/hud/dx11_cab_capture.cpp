@@ -24,7 +24,18 @@ constexpr unsigned char taa_sharp_ps[]{0x8e,0x6d,0x67,0x8a,0x7f,0x85,0x2a,0xc7,0
 constexpr unsigned char taa_soft_ps[]{0xe9,0x53,0x6b,0x35,0xe5,0x8b,0xaa,0x00,0x0b,0x70,0x3f,0x1d,0x85,0x77,0xee,0x0a};
 constexpr GUID shader_kind_key{0x3dbd04b3, 0x1766, 0x4e79, {0x99,0xd3,0x1a,0x23,0x71,0x47,0x61,0x51}};
 
-enum class ShaderKind : unsigned char { other, cab_pixel, taa_pixel };
+enum class ShaderKind : unsigned char { other, cab_pixel, taa_pixel, main_depth, composition, forward };
+
+// DXBC checksums from all three taa_diagnosis captures (sharp, soft, off).
+constexpr unsigned char world_ps[][16]{
+    {0x28,0xbe,0x22,0x6d,0x4b,0xb5,0x11,0x3a,0xde,0x22,0x28,0xb0,0x69,0x24,0xc3,0xe8},
+    {0x47,0xb0,0x5e,0x6c,0xc7,0x8d,0xda,0x15,0xc8,0x3b,0xea,0x70,0x04,0x31,0x1d,0x89},
+    {0x88,0x84,0x12,0xe2,0x1e,0xba,0xe9,0x26,0xab,0xf2,0xd5,0xdf,0x0d,0x96,0x03,0xd2},
+    {0xe5,0x16,0x5e,0xfd,0x8f,0x37,0xaa,0x53,0x2b,0x33,0x0f,0xf9,0xd5,0xb8,0xf0,0x42},
+    {0xd6,0xe9,0x2c,0xf8,0x07,0x99,0xe6,0x42,0xb3,0xeb,0x77,0x2b,0x79,0xf8,0x2f,0x3f},
+};
+constexpr ShaderKind world_kinds[]{ShaderKind::main_depth, ShaderKind::composition,
+    ShaderKind::forward, ShaderKind::forward, ShaderKind::forward};
 
 bool matches(const void* code, SIZE_T size, const unsigned char (&checksum)[16]) {
     return code && size >= 20 && std::memcmp(code, "DXBC", 4) == 0 &&
@@ -306,33 +317,11 @@ thread_local ShaderKind pixel_kind = ShaderKind::other;
 
 std::mutex gpu_mutex;
 GpuResources gpu;
-ComPtr<ID3D11Texture2D> frame_depth_tex;
-D3D11_TEXTURE2D_DESC frame_depth_desc{};
-D3D11_COMPARISON_FUNC frame_depth_func = D3D11_COMPARISON_LESS_EQUAL;
-std::atomic<bool> frame_depth_func_captured{false};
-float frame_min_depth = 0.0f;
-float frame_max_depth = 1.0f;
-std::atomic<bool> frame_viewport_captured{false};
-float frame_clear_depth = 1.0f;
-bool frame_has_clear_depth = false;
-std::atomic<std::uint32_t> frame_main_draws{0};
-std::atomic<std::uint32_t> frame_total_main_draws{0};
-std::atomic<std::uint32_t> frame_clear_count{0};
-
-// Cached GPU-side copies taken before ClearDepthStencilView wipes the main depth target.
-ComPtr<ID3D11Texture2D> snapshot_depth_tex;
-D3D11_TEXTURE2D_DESC snapshot_depth_desc{};
-bool frame_has_snapshot = false;
-
-ComPtr<ID3D11Texture2D> overlay_snapshot_tex;
-D3D11_TEXTURE2D_DESC overlay_snapshot_desc{};
-bool frame_has_overlay_snapshot = false;
-
-std::atomic<UINT> target_bb_width{0};
-std::atomic<UINT> target_bb_height{0};
-
-thread_local ID3D11DepthStencilView* active_dsv = nullptr;
-thread_local bool active_dsv_is_main = false;
+WorldPassGate world_gate;
+std::atomic<WorldPassCallback> world_callback{nullptr};
+std::atomic<ID3D11PixelShader*> world_shaders[std::size(world_ps)]{};
+thread_local bool injecting_world = false;
+std::atomic<std::uint64_t> world_depth_passes{}, world_compositions{}, world_draws{};
 
 std::atomic<std::uint32_t> target_config_rev{0};
 std::atomic<bool> cab_dispatched{false};
@@ -347,76 +336,12 @@ using DrawIndexed = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, I
 using Draw = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT);
 using DrawIndexedInstanced = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, INT, UINT);
 using DrawInstanced = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, UINT);
-using OMSetRenderTargetsFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
-using OMSetRenderTargetsAndUAVsFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, ID3D11DepthStencilView*, UINT, UINT, ID3D11UnorderedAccessView* const*, const UINT*);
-using ClearDepthStencilViewFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11DepthStencilView*, UINT, FLOAT, UINT8);
-
 CreatePixelShader original_create_ps = nullptr;
 SetPixelShader original_set_ps = nullptr;
 DrawIndexed original_draw_indexed = nullptr;
 Draw original_draw = nullptr;
 DrawIndexedInstanced original_draw_indexed_instanced = nullptr;
 DrawInstanced original_draw_instanced = nullptr;
-OMSetRenderTargetsFn original_om_set_rt = nullptr;
-OMSetRenderTargetsAndUAVsFn original_om_set_rt_uav = nullptr;
-ClearDepthStencilViewFn original_clear_dsv = nullptr;
-
-DXGI_FORMAT typeless_depth_format(DXGI_FORMAT fmt) {
-    switch (fmt) {
-    case DXGI_FORMAT_D24_UNORM_S8_UINT:
-    case DXGI_FORMAT_R24G8_TYPELESS:
-        return DXGI_FORMAT_R24G8_TYPELESS;
-    case DXGI_FORMAT_D32_FLOAT:
-    case DXGI_FORMAT_R32_TYPELESS:
-        return DXGI_FORMAT_R32_TYPELESS;
-    case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
-    case DXGI_FORMAT_R32G8X24_TYPELESS:
-        return DXGI_FORMAT_R32G8X24_TYPELESS;
-    case DXGI_FORMAT_D16_UNORM:
-    case DXGI_FORMAT_R16_TYPELESS:
-        return DXGI_FORMAT_R16_TYPELESS;
-    default:
-        return fmt;
-    }
-}
-
-bool is_main_scene_depth_candidate(const D3D11_TEXTURE2D_DESC& td) {
-    if (td.Width < 640 || td.Height < 360 || td.Width <= td.Height) return false;
-    const UINT bb_w = target_bb_width.load(std::memory_order_relaxed);
-    const UINT bb_h = target_bb_height.load(std::memory_order_relaxed);
-    if (bb_w > 0 && bb_h > 0) {
-        // Reject targets whose aspect ratio disagrees significantly with the swapchain
-        // (e.g. square shadow maps or narrow mirror buffers).
-        const std::int64_t lhs = static_cast<std::int64_t>(td.Width) * static_cast<std::int64_t>(bb_h);
-        const std::int64_t rhs = static_cast<std::int64_t>(td.Height) * static_cast<std::int64_t>(bb_w);
-        const std::int64_t tol = static_cast<std::int64_t>(bb_w) * static_cast<std::int64_t>(bb_h) / 10;
-        if (std::llabs(lhs - rhs) > tol) return false;
-    }
-    return true;
-}
-
-bool ensure_depth_copy_texture(ID3D11Device* dev, const D3D11_TEXTURE2D_DESC& src,
-                               ComPtr<ID3D11Texture2D>& dst, D3D11_TEXTURE2D_DESC& dst_desc) {
-    const DXGI_FORMAT want_fmt = typeless_depth_format(src.Format);
-    if (dst && dst_desc.Width == src.Width && dst_desc.Height == src.Height &&
-        dst_desc.Format == want_fmt && dst_desc.SampleDesc.Count == src.SampleDesc.Count &&
-        dst_desc.SampleDesc.Quality == src.SampleDesc.Quality) {
-        return true;
-    }
-    dst.Reset();
-    D3D11_TEXTURE2D_DESC td{};
-    td.Width = src.Width;
-    td.Height = src.Height;
-    td.MipLevels = 1;
-    td.ArraySize = 1;
-    td.Format = want_fmt;
-    td.SampleDesc = src.SampleDesc;
-    td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_DEPTH_STENCIL | (src.SampleDesc.Count == 1 ? D3D11_BIND_SHADER_RESOURCE : 0u);
-    if (FAILED(dev->CreateTexture2D(&td, nullptr, &dst))) return false;
-    dst_desc = td;
-    return true;
-}
 
 // Saves and restores only the CS slots touched by our 1-thread capture dispatch.
 struct ComputeStateGuard {
@@ -455,45 +380,37 @@ struct ComputeStateGuard {
 HRESULT STDMETHODCALLTYPE create_ps(ID3D11Device* device, const void* code, SIZE_T size,
         ID3D11ClassLinkage* linkage, ID3D11PixelShader** shader) {
     const HRESULT hr = original_create_ps(device, code, size, linkage, shader);
-    if (SUCCEEDED(hr) && shader && *shader) {
-        ID3D11PixelShader* ptr = *shader;
-        const auto kind = matches(code, size, cab_ps) ? ShaderKind::cab_pixel :
-            (matches(code, size, taa_sharp_ps) || matches(code, size, taa_soft_ps)) ?
-                ShaderKind::taa_pixel : ShaderKind::other;
-        if (kind != ShaderKind::other) {
-            std::lock_guard lock(shader_mutex);
-            if (kind == ShaderKind::cab_pixel) {
-                cab_ps_creates.fetch_add(1, std::memory_order_relaxed);
-                auto* existing = cab_ps_shader.load(std::memory_order_relaxed);
-                if (!existing || existing == ptr) {
-                    cab_ps_shader.store(ptr, std::memory_order_relaxed);
-                } else {
-                    ptr->SetPrivateData(shader_kind_key, sizeof(kind), &kind);
-                    shader_overflow.store(true, std::memory_order_release);
-                }
-            } else {
-                taa_ps_creates.fetch_add(1, std::memory_order_relaxed);
-                auto* s0 = taa_ps_shader_0.load(std::memory_order_relaxed);
-                auto* s1 = taa_ps_shader_1.load(std::memory_order_relaxed);
-                if (!s0 || s0 == ptr) {
-                    taa_ps_shader_0.store(ptr, std::memory_order_relaxed);
-                } else if (!s1 || s1 == ptr) {
-                    taa_ps_shader_1.store(ptr, std::memory_order_relaxed);
-                } else {
-                    ptr->SetPrivateData(shader_kind_key, sizeof(kind), &kind);
-                    shader_overflow.store(true, std::memory_order_release);
-                }
+    if (FAILED(hr) || !shader || !*shader) return hr;
+    auto* ptr = *shader;
+    auto kind = ShaderKind::other;
+    std::atomic<ID3D11PixelShader*>* slot = nullptr;
+    if (matches(code, size, cab_ps)) {
+        kind = ShaderKind::cab_pixel; slot = &cab_ps_shader;
+        cab_ps_creates.fetch_add(1, std::memory_order_relaxed);
+    } else if (matches(code, size, taa_sharp_ps) || matches(code, size, taa_soft_ps)) {
+        kind = ShaderKind::taa_pixel;
+        slot = matches(code, size, taa_sharp_ps) ? &taa_ps_shader_0 : &taa_ps_shader_1;
+        taa_ps_creates.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        for (std::size_t i = 0; i < std::size(world_ps); ++i) {
+            if (matches(code, size, world_ps[i])) {
+                kind = world_kinds[i]; slot = &world_shaders[i]; break;
             }
-        } else if (ptr == cab_ps_shader.load(std::memory_order_relaxed) ||
-                   ptr == taa_ps_shader_0.load(std::memory_order_relaxed) ||
-                   ptr == taa_ps_shader_1.load(std::memory_order_relaxed)) {
-            std::lock_guard lock(shader_mutex);
-            if (cab_ps_shader.load(std::memory_order_relaxed) == ptr)
-                cab_ps_shader.store(nullptr, std::memory_order_relaxed);
-            if (taa_ps_shader_0.load(std::memory_order_relaxed) == ptr)
-                taa_ps_shader_0.store(nullptr, std::memory_order_relaxed);
-            if (taa_ps_shader_1.load(std::memory_order_relaxed) == ptr)
-                taa_ps_shader_1.store(nullptr, std::memory_order_relaxed);
+        }
+    }
+    std::lock_guard lock(shader_mutex);
+    auto clear_stale = [ptr, slot](auto& entry) {
+        if (&entry != slot && entry.load(std::memory_order_relaxed) == ptr)
+            entry.store(nullptr, std::memory_order_relaxed);
+    };
+    clear_stale(cab_ps_shader); clear_stale(taa_ps_shader_0); clear_stale(taa_ps_shader_1);
+    for (auto& entry : world_shaders) clear_stale(entry);
+    if (slot) {
+        auto* existing = slot->load(std::memory_order_relaxed);
+        if (!existing || existing == ptr) slot->store(ptr, std::memory_order_relaxed);
+        else {
+            ptr->SetPrivateData(shader_kind_key, sizeof(kind), &kind);
+            shader_overflow.store(true, std::memory_order_release);
         }
     }
     return hr;
@@ -501,18 +418,21 @@ HRESULT STDMETHODCALLTYPE create_ps(ID3D11Device* device, const void* code, SIZE
 
 void STDMETHODCALLTYPE set_ps(ID3D11DeviceContext* context, ID3D11PixelShader* shader,
         ID3D11ClassInstance* const* instances, UINT count) {
-    pixel_context = context;
-    if (!shader) {
+    if (!injecting_world) {
+        pixel_context = context;
         pixel_kind = ShaderKind::other;
-    } else if (shader == cab_ps_shader.load(std::memory_order_relaxed)) {
-        pixel_kind = ShaderKind::cab_pixel;
-    } else if (shader == taa_ps_shader_0.load(std::memory_order_relaxed) ||
-               shader == taa_ps_shader_1.load(std::memory_order_relaxed)) {
-        pixel_kind = ShaderKind::taa_pixel;
-    } else if (shader_overflow.load(std::memory_order_relaxed)) {
-        pixel_kind = shader_kind_private(shader);
-    } else {
-        pixel_kind = ShaderKind::other;
+        if (shader) {
+            if (shader == cab_ps_shader.load(std::memory_order_relaxed)) pixel_kind = ShaderKind::cab_pixel;
+            else if (shader == taa_ps_shader_0.load(std::memory_order_relaxed) ||
+                     shader == taa_ps_shader_1.load(std::memory_order_relaxed)) pixel_kind = ShaderKind::taa_pixel;
+            else {
+                for (std::size_t i = 0; i < std::size(world_shaders); ++i) {
+                    if (shader == world_shaders[i].load(std::memory_order_relaxed)) { pixel_kind = world_kinds[i]; break; }
+                }
+                if (pixel_kind == ShaderKind::other && shader_overflow.load(std::memory_order_relaxed))
+                    pixel_kind = shader_kind_private(shader);
+            }
+        }
     }
     original_set_ps(context, shader, instances, count);
 }
@@ -541,19 +461,6 @@ void capture_draw(ID3D11DeviceContext* context) {
             context->VSGetConstantBuffers(0, 1, &vs_cb);
             context->PSGetConstantBuffers(0, 1, &ps_cb);
             if (!vs_cb || !ps_cb) return;
-        }
-
-        // Capture depth func from the cab draw if not yet recorded.
-        if (!frame_depth_func_captured.load(std::memory_order_relaxed)) {
-            ComPtr<ID3D11DepthStencilState> dss;
-            UINT stencil_ref = 0;
-            context->OMGetDepthStencilState(&dss, &stencil_ref);
-            if (dss) {
-                D3D11_DEPTH_STENCIL_DESC dsd{};
-                dss->GetDesc(&dsd);
-                frame_depth_func = dsd.DepthFunc;
-                frame_depth_func_captured.store(true, std::memory_order_relaxed);
-            }
         }
 
         const std::uint32_t rev = target_config_rev.load(std::memory_order_relaxed);
@@ -607,182 +514,80 @@ void capture_draw(ID3D11DeviceContext* context) {
     }
 }
 
-void observe_bound_dsv(ID3D11DeviceContext* context, ID3D11DepthStencilView* dsv) {
-    if (context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
-    if (!dsv) {
-        active_dsv = nullptr;
-        active_dsv_is_main = false;
-        return;
-    }
-    if (dsv == active_dsv) return;
-    active_dsv = dsv;
-    active_dsv_is_main = false;
-    ComPtr<ID3D11Resource> res;
-    dsv->GetResource(&res);
-    ComPtr<ID3D11Texture2D> tex;
-    if (res && SUCCEEDED(res.As(&tex)) && tex) {
-        D3D11_TEXTURE2D_DESC td{};
-        tex->GetDesc(&td);
-        if (is_main_scene_depth_candidate(td)) {
-            std::lock_guard lock(gpu_mutex);
-            if (tex.Get() != snapshot_depth_tex.Get() && tex.Get() != overlay_snapshot_tex.Get()) {
-                const std::uint64_t new_area = static_cast<std::uint64_t>(td.Width) * td.Height;
-                const std::uint64_t cur_area = frame_depth_tex
-                    ? static_cast<std::uint64_t>(frame_depth_desc.Width) * frame_depth_desc.Height : 0;
-                if (!frame_depth_tex || tex.Get() == frame_depth_tex.Get() || new_area > cur_area) {
-                    if (tex.Get() != frame_depth_tex.Get()) {
-                        frame_depth_tex = tex;
-                        frame_depth_desc = td;
-                        frame_main_draws.store(0, std::memory_order_relaxed);
-                        frame_total_main_draws.store(0, std::memory_order_relaxed);
-                        frame_clear_count.store(0, std::memory_order_relaxed);
-                        frame_viewport_captured.store(false, std::memory_order_relaxed);
-                        frame_min_depth = 0.0f;
-                        frame_max_depth = 1.0f;
-                        frame_has_snapshot = false;
-                        frame_has_overlay_snapshot = false;
-                    }
-                    active_dsv_is_main = true;
-                }
-            }
+void observe_world_pass(ID3D11DeviceContext* context) {
+    const auto callback = world_callback.load(std::memory_order_relaxed);
+    if (!callback || context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+    if (pixel_kind == ShaderKind::composition && !world_gate.has_depth()) return;
+    if (pixel_kind == ShaderKind::forward && !world_gate.has_composition()) return;
+
+    D3D11_VIEWPORT viewport{};
+    UINT count = 1;
+    context->RSGetViewports(&count, &viewport);
+    if (count != 1 || viewport.Width <= viewport.Height) return;
+    const bool world_viewport = viewport.MinDepth > 0.0f && viewport.MinDepth < 0.1f &&
+                                viewport.MaxDepth > 0.8f && viewport.MaxDepth < 0.95f;
+    if (pixel_kind == ShaderKind::forward && !world_viewport) return;
+
+    ComPtr<ID3D11RenderTargetView> color;
+    ComPtr<ID3D11DepthStencilView> depth;
+    context->OMGetRenderTargets(1, &color, &depth);
+    if (!color || !depth) return;
+    // Capture: AO and lighting use different DSV objects of the same depth texture.
+    ComPtr<ID3D11Resource> depth_resource;
+    depth->GetResource(&depth_resource);
+    if (!depth_resource) return;
+    if (pixel_kind == ShaderKind::main_depth) {
+        D3D11_RENDER_TARGET_VIEW_DESC rtv{};
+        D3D11_DEPTH_STENCIL_VIEW_DESC dsv{};
+        color->GetDesc(&rtv); depth->GetDesc(&dsv);
+        if (rtv.Format == DXGI_FORMAT_R16_FLOAT && dsv.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT) {
+            world_gate.observe_depth(depth_resource.Get());
+            world_depth_passes.fetch_add(1, std::memory_order_relaxed);
         }
+    } else if (pixel_kind == ShaderKind::composition) {
+        D3D11_RENDER_TARGET_VIEW_DESC rtv{};
+        color->GetDesc(&rtv);
+        if (rtv.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+            world_gate.observe_composition(color.Get(), depth_resource.Get());
+            world_compositions.fetch_add(1, std::memory_order_relaxed);
+        }
+    } else if (pixel_kind == ShaderKind::forward) {
+        // All three captured forward PS signatures pair with VS b0 rows 0..7.
+        // The shader can have been created before the telemetry plugin loaded.
+        ComPtr<ID3D11Buffer> native_cb;
+        context->VSGetConstantBuffers(0, 1, &native_cb);
+        if (!native_cb) return;
+        if (!world_gate.claim(color.Get(), depth_resource.Get(), world_viewport)) return;
+        injecting_world = true;
+        if (callback(context)) world_draws.fetch_add(1, std::memory_order_relaxed);
+        injecting_world = false;
     }
 }
 
-void STDMETHODCALLTYPE om_set_render_targets(ID3D11DeviceContext* context, UINT num_views,
-        ID3D11RenderTargetView* const* rtvs, ID3D11DepthStencilView* dsv) {
-    observe_bound_dsv(context, dsv);
-    original_om_set_rt(context, num_views, rtvs, dsv);
-}
-
-void STDMETHODCALLTYPE om_set_render_targets_and_uavs(ID3D11DeviceContext* context, UINT num_rtvs,
-        ID3D11RenderTargetView* const* rtvs, ID3D11DepthStencilView* dsv,
-        UINT uav_start, UINT num_uavs, ID3D11UnorderedAccessView* const* uavs, const UINT* init_counts) {
-    observe_bound_dsv(context, dsv);
-    original_om_set_rt_uav(context, num_rtvs, rtvs, dsv, uav_start, num_uavs, uavs, init_counts);
-}
-
-void STDMETHODCALLTYPE clear_dsv(ID3D11DeviceContext* context, ID3D11DepthStencilView* dsv,
-        UINT flags, FLOAT depth, UINT8 stencil) {
-    if ((flags & D3D11_CLEAR_DEPTH) && dsv && context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
-        ComPtr<ID3D11Resource> res;
-        dsv->GetResource(&res);
-        ComPtr<ID3D11Texture2D> tex;
-        if (res && SUCCEEDED(res.As(&tex)) && tex) {
-            std::lock_guard lock(gpu_mutex);
-            if (frame_depth_tex && tex.Get() == frame_depth_tex.Get()) {
-                frame_clear_depth = depth;
-                frame_has_clear_depth = true;
-                frame_clear_count.fetch_add(1, std::memory_order_relaxed);
-                if (frame_main_draws.load(std::memory_order_relaxed) > 0) {
-                    ComPtr<ID3D11Device> dev;
-                    context->GetDevice(&dev);
-                    if (dev) {
-                        if (!frame_has_snapshot) {
-                            if (ensure_depth_copy_texture(dev.Get(), frame_depth_desc, snapshot_depth_tex, snapshot_depth_desc)) {
-                                context->CopyResource(snapshot_depth_tex.Get(), frame_depth_tex.Get());
-                                frame_has_snapshot = true;
-                            }
-                        } else {
-                            if (ensure_depth_copy_texture(dev.Get(), frame_depth_desc, overlay_snapshot_tex, overlay_snapshot_desc)) {
-                                context->CopyResource(overlay_snapshot_tex.Get(), frame_depth_tex.Get());
-                                frame_has_overlay_snapshot = true;
-                            }
-                        }
-                    }
-                    frame_main_draws.store(0, std::memory_order_relaxed);
-                }
-            } else if (!frame_depth_tex) {
-                D3D11_TEXTURE2D_DESC td{};
-                tex->GetDesc(&td);
-                if (is_main_scene_depth_candidate(td)) {
-                    frame_clear_depth = depth;
-                    frame_has_clear_depth = true;
-                }
-            }
-        }
-    }
-    original_clear_dsv(context, dsv, flags, depth, stencil);
-}
-
-void note_main_depth_draw(ID3D11DeviceContext* context) {
-    frame_main_draws.fetch_add(1, std::memory_order_relaxed);
-    frame_total_main_draws.fetch_add(1, std::memory_order_relaxed);
-    if (!frame_depth_func_captured.load(std::memory_order_relaxed)) {
-        std::lock_guard lock(gpu_mutex);
-        if (!frame_depth_func_captured.load(std::memory_order_relaxed)) {
-            ComPtr<ID3D11DepthStencilState> dss;
-            UINT stencil_ref = 0;
-            context->OMGetDepthStencilState(&dss, &stencil_ref);
-            if (dss) {
-                D3D11_DEPTH_STENCIL_DESC dsd{};
-                dss->GetDesc(&dsd);
-                if (dsd.DepthEnable) {
-                    frame_depth_func = dsd.DepthFunc;
-                    frame_depth_func_captured.store(true, std::memory_order_relaxed);
-                }
-            }
-        }
-    }
-    if (!frame_viewport_captured.load(std::memory_order_relaxed)) {
-        UINT num_vps = 1;
-        D3D11_VIEWPORT vp{};
-        context->RSGetViewports(&num_vps, &vp);
-        if (num_vps >= 1 && (vp.MaxDepth - vp.MinDepth) >= 0.1f && vp.MinDepth < 0.5f) {
-            std::lock_guard lock(gpu_mutex);
-            if (!frame_viewport_captured.load(std::memory_order_relaxed)) {
-                frame_min_depth = vp.MinDepth;
-                frame_max_depth = vp.MaxDepth;
-                frame_viewport_captured.store(true, std::memory_order_relaxed);
-            }
-        }
+void before_draw(ID3D11DeviceContext* context) {
+    if (injecting_world || pixel_context != context || pixel_kind == ShaderKind::other) return;
+    if (pixel_kind == ShaderKind::cab_pixel ||
+        (pixel_kind == ShaderKind::taa_pixel && need_taa.load(std::memory_order_relaxed))) {
+        capture_draw(context);
+    } else if (pixel_kind == ShaderKind::main_depth || pixel_kind == ShaderKind::composition ||
+               pixel_kind == ShaderKind::forward) {
+        observe_world_pass(context);
     }
 }
 
 void STDMETHODCALLTYPE draw_indexed(ID3D11DeviceContext* context, UINT count, UINT start, INT base) {
-    if (active_dsv_is_main) note_main_depth_draw(context);
-    if (pixel_kind != ShaderKind::other && pixel_context == context) {
-        if (pixel_kind == ShaderKind::cab_pixel ||
-            (pixel_kind == ShaderKind::taa_pixel && need_taa.load(std::memory_order_relaxed))) {
-            capture_draw(context);
-        }
-    }
-    original_draw_indexed(context, count, start, base);
+    before_draw(context); original_draw_indexed(context, count, start, base);
 }
-
 void STDMETHODCALLTYPE draw(ID3D11DeviceContext* context, UINT count, UINT start) {
-    if (active_dsv_is_main) note_main_depth_draw(context);
-    if (pixel_kind != ShaderKind::other && pixel_context == context) {
-        if (pixel_kind == ShaderKind::cab_pixel ||
-            (pixel_kind == ShaderKind::taa_pixel && need_taa.load(std::memory_order_relaxed))) {
-            capture_draw(context);
-        }
-    }
-    original_draw(context, count, start);
+    before_draw(context); original_draw(context, count, start);
 }
-
 void STDMETHODCALLTYPE draw_indexed_instanced(ID3D11DeviceContext* context, UINT idx_count,
         UINT inst_count, UINT start_idx, INT base_vtx, UINT start_inst) {
-    if (active_dsv_is_main) note_main_depth_draw(context);
-    if (pixel_kind != ShaderKind::other && pixel_context == context) {
-        if (pixel_kind == ShaderKind::cab_pixel ||
-            (pixel_kind == ShaderKind::taa_pixel && need_taa.load(std::memory_order_relaxed))) {
-            capture_draw(context);
-        }
-    }
-    original_draw_indexed_instanced(context, idx_count, inst_count, start_idx, base_vtx, start_inst);
+    before_draw(context); original_draw_indexed_instanced(context, idx_count, inst_count, start_idx, base_vtx, start_inst);
 }
-
 void STDMETHODCALLTYPE draw_instanced(ID3D11DeviceContext* context, UINT vtx_count,
         UINT inst_count, UINT start_vtx, UINT start_inst) {
-    if (active_dsv_is_main) note_main_depth_draw(context);
-    if (pixel_kind != ShaderKind::other && pixel_context == context) {
-        if (pixel_kind == ShaderKind::cab_pixel ||
-            (pixel_kind == ShaderKind::taa_pixel && need_taa.load(std::memory_order_relaxed))) {
-            capture_draw(context);
-        }
-    }
-    original_draw_instanced(context, vtx_count, inst_count, start_vtx, start_inst);
+    before_draw(context); original_draw_instanced(context, vtx_count, inst_count, start_vtx, start_inst);
 }
 
 template<class Fn>
@@ -810,9 +615,6 @@ bool Dx11CabCapture::install() {
         !add_hook(context.Get(), 13, draw, original_draw) ||
         !add_hook(context.Get(), 20, draw_indexed_instanced, original_draw_indexed_instanced) ||
         !add_hook(context.Get(), 21, draw_instanced, original_draw_instanced) ||
-        !add_hook(context.Get(), 33, om_set_render_targets, original_om_set_rt) ||
-        !add_hook(context.Get(), 34, om_set_render_targets_and_uavs, original_om_set_rt_uav) ||
-        !add_hook(context.Get(), 53, clear_dsv, original_clear_dsv) ||
         MH_ApplyQueued() != MH_OK) {
         shutdown();
         return false;
@@ -826,24 +628,7 @@ void Dx11CabCapture::shutdown() {
     hook_targets.clear();
     {
         std::lock_guard lock(gpu_mutex);
-        frame_depth_tex.Reset();
-        frame_depth_desc = {};
-        frame_depth_func = D3D11_COMPARISON_LESS_EQUAL;
-        frame_depth_func_captured.store(false, std::memory_order_relaxed);
-        frame_min_depth = 0.0f;
-        frame_max_depth = 1.0f;
-        frame_viewport_captured.store(false, std::memory_order_relaxed);
-        frame_clear_depth = 1.0f;
-        frame_has_clear_depth = false;
-        frame_main_draws.store(0, std::memory_order_relaxed);
-        frame_total_main_draws.store(0, std::memory_order_relaxed);
-        frame_clear_count.store(0, std::memory_order_relaxed);
-        snapshot_depth_tex.Reset();
-        snapshot_depth_desc = {};
-        frame_has_snapshot = false;
-        overlay_snapshot_tex.Reset();
-        overlay_snapshot_desc = {};
-        frame_has_overlay_snapshot = false;
+        world_gate.reset();
         gpu.reset();
     }
     {
@@ -851,23 +636,22 @@ void Dx11CabCapture::shutdown() {
         cab_ps_shader.store(nullptr, std::memory_order_relaxed);
         taa_ps_shader_0.store(nullptr, std::memory_order_relaxed);
         taa_ps_shader_1.store(nullptr, std::memory_order_relaxed);
+        for (auto& entry : world_shaders) entry.store(nullptr, std::memory_order_relaxed);
         shader_overflow.store(false, std::memory_order_relaxed);
     }
     cab_dispatched.store(false, std::memory_order_relaxed);
     need_taa.store(true, std::memory_order_relaxed);
     pixel_context = nullptr;
     pixel_kind = ShaderKind::other;
-    active_dsv = nullptr;
-    active_dsv_is_main = false;
+    world_callback.store(nullptr, std::memory_order_relaxed);
 }
 
 void Dx11CabCapture::set_config_revision(std::uint32_t revision) {
     target_config_rev.store(revision, std::memory_order_relaxed);
 }
 
-void Dx11CabCapture::set_backbuffer_size(UINT width, UINT height) {
-    target_bb_width.store(width, std::memory_order_relaxed);
-    target_bb_height.store(height, std::memory_order_relaxed);
+void Dx11CabCapture::set_world_pass_callback(WorldPassCallback callback) {
+    world_callback.store(callback, std::memory_order_relaxed);
 }
 
 bool Dx11CabCapture::has_cab_this_frame() const {
@@ -879,60 +663,9 @@ ID3D11ShaderResourceView* Dx11CabCapture::state_srv() const {
     return gpu.ready ? gpu.state_srv.Get() : nullptr;
 }
 
-SceneDepthSnapshot Dx11CabCapture::scene_depth() const {
-    std::lock_guard lock(gpu_mutex);
-    SceneDepthSnapshot snap{};
-    snap.depth_func = frame_depth_func;
-    snap.clear_depth = frame_clear_depth;
-    snap.has_clear_depth = frame_has_clear_depth;
-    snap.min_depth = frame_min_depth;
-    snap.max_depth = frame_max_depth;
-    snap.has_viewport_depth = frame_viewport_captured.load(std::memory_order_relaxed);
-    snap.main_draw_count = frame_total_main_draws.load(std::memory_order_relaxed);
-    snap.clear_count = frame_clear_count.load(std::memory_order_relaxed);
-
-    if (frame_has_snapshot && snapshot_depth_tex) {
-        snap.depth_texture = snapshot_depth_tex.Get();
-        snap.width = snapshot_depth_desc.Width;
-        snap.height = snapshot_depth_desc.Height;
-        snap.format = snapshot_depth_desc.Format;
-        snap.sample_count = snapshot_depth_desc.SampleDesc.Count;
-        snap.bind_flags = snapshot_depth_desc.BindFlags;
-        snap.copied_before_clear = true;
-        if (frame_has_overlay_snapshot && overlay_snapshot_tex) {
-            snap.overlay_depth_texture = overlay_snapshot_tex.Get();
-        } else if (frame_main_draws.load(std::memory_order_relaxed) > 0 && frame_depth_tex) {
-            snap.overlay_depth_texture = frame_depth_tex.Get();
-        }
-        snap.valid = true;
-    } else if (frame_depth_tex) {
-        snap.depth_texture = frame_depth_tex.Get();
-        snap.width = frame_depth_desc.Width;
-        snap.height = frame_depth_desc.Height;
-        snap.format = frame_depth_desc.Format;
-        snap.sample_count = frame_depth_desc.SampleDesc.Count;
-        snap.bind_flags = frame_depth_desc.BindFlags;
-        snap.valid = true;
-    }
-    return snap;
-}
-
 void Dx11CabCapture::end_frame(ID3D11DeviceContext* context) {
     std::lock_guard lock(gpu_mutex);
-    frame_depth_tex.Reset();
-    frame_depth_desc = {};
-    frame_depth_func_captured.store(false, std::memory_order_relaxed);
-    frame_min_depth = 0.0f;
-    frame_max_depth = 1.0f;
-    frame_viewport_captured.store(false, std::memory_order_relaxed);
-    frame_has_clear_depth = false;
-    frame_main_draws.store(0, std::memory_order_relaxed);
-    frame_total_main_draws.store(0, std::memory_order_relaxed);
-    frame_clear_count.store(0, std::memory_order_relaxed);
-    frame_has_snapshot = false;
-    frame_has_overlay_snapshot = false;
-    active_dsv = nullptr;
-    active_dsv_is_main = false;
+    world_gate.reset();
     cab_dispatched.store(false, std::memory_order_relaxed);
     need_taa.store(true, std::memory_order_relaxed);
     if (!gpu.ready) return;
@@ -988,7 +721,10 @@ std::string Dx11CabCapture::diagnostics() const {
         << taa_ps_creates.load(std::memory_order_relaxed)
         << " dispatches(cab,taa)="
         << cab_dispatches.load(std::memory_order_relaxed) << ','
-        << taa_dispatches.load(std::memory_order_relaxed);
+        << taa_dispatches.load(std::memory_order_relaxed)
+        << " world(depth,compose,draw)=" << world_depth_passes.load(std::memory_order_relaxed)
+        << ',' << world_compositions.load(std::memory_order_relaxed)
+        << ',' << world_draws.load(std::memory_order_relaxed);
     return out.str();
 }
 

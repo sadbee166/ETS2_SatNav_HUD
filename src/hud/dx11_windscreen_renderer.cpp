@@ -395,7 +395,6 @@ bool Dx11WindscreenRenderer::init(ID3D11Device* device, ID3D11DeviceContext* con
 
     ImGui::SetCurrentContext(prev_ctx);
     minimap_renderer_.init(device_.Get(), context_.Get(), error);
-    driving_line_renderer_.init(device_.Get(), context_.Get(), error);
     if (pending_minimap_) {
         minimap_renderer_.upload_static_roads(*pending_minimap_);
     }
@@ -415,7 +414,6 @@ void Dx11WindscreenRenderer::shutdown() {
         imgui_ctx_ = nullptr;
     }
 
-    driving_line_renderer_.shutdown();
     minimap_renderer_.shutdown();
     cached_backbuffer_rtv_.Reset();
     cached_backbuffer_.Reset();
@@ -849,17 +847,6 @@ bool Dx11WindscreenRenderer::render_to_swapchain_gpu_cab(IDXGISwapChain* swap_ch
     return true;
 }
 
-bool Dx11WindscreenRenderer::render_driving_line_to_swapchain(IDXGISwapChain* swap_chain,
-                                                              const DrivingLineFrame& frame,
-                                                              const CameraSnapshot& camera,
-                                                              const SceneDepthSnapshot& depth,
-                                                              std::string* error,
-                                                              ID3D11RenderTargetView* ui_coverage_rtv,
-                                                              DXGI_COLOR_SPACE_TYPE color_space) {
-    UINT width = 0, height = 0;
-    if (!ensure_swapchain_rtv(swap_chain, width, height, error)) return false;
-    return driving_line_renderer_.render_to_rtv(cached_backbuffer_rtv_.Get(), width, height,
-                                                frame, camera, depth, ui_coverage_rtv, color_space);
-}
+
 
 } // namespace hud

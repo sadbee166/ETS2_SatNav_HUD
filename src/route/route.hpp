@@ -82,6 +82,8 @@ struct DrivingLine {
     float lane_change_distance_m = 100.0f;
     float arrow_length_m = 0.90f;
     float arrow_interval_m = 1.0f;
+    float road_offset_m = 0.12f;
+    float world_luminance = 0.01f;
     bool audio_reactive = true;
     float audio_sensitivity = 1.0f;
     float audio_bass_cutoff_hz = 120.0f;
@@ -137,6 +139,7 @@ enum class SegmentShape {
     left_wing,
     right_wing,
     center_thread,
+    drift_glow,
 };
 
 struct Segment {

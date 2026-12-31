@@ -1,6 +1,7 @@
 #include "hud/dx11_driving_line_renderer.hpp"
 
 #include <d3dcompiler.h>
+#include <d3d11_1.h>
 
 #include <algorithm>
 #include <cmath>
@@ -14,92 +15,21 @@ namespace {
 constexpr float kSectorSize = 512.0f;
 
 struct alignas(16) DrivingLineConstants {
-    float vp[16]; // row-major world-sector -> clip
-    float sector_origin[4]; // (sx*512, 0, sz*512, 0)
-    float inv_rt_size[2];
+    float view[12];
+    float sector_origin[4];
     float arrow_length_m;
-    std::uint32_t color_space_mode;
-
+    float road_offset_m;
+    float world_luminance;
     std::uint32_t wave_spot_count;
     float audio_pulse_length_m;
     float audio_falloff_distance_m;
     float audio_intensity;
-
     float audio_glow_intensity;
     float audio_lift_intensity;
     float audio_thread_intensity;
-    std::uint32_t depth_test_mode; // 0 = off, 1 = SRV less_equal, 2 = SRV greater_equal
-
-    std::uint32_t overlay_depth_mode; // 0 = off, 1 = discard where overlay != overlay_clear_depth
-    float overlay_clear_depth;
-    float depth_pad[2];
-
-    float wave_spots[satnav::TraceWave::max_active_spots][4]; // x=distance_m, y=strength
+    float pad[2];
+    float wave_spots[satnav::TraceWave::max_active_spots][4];
 };
-
-std::uint32_t classify_color_space(DXGI_COLOR_SPACE_TYPE cs) {
-    if (cs == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ||
-        cs == DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020) return 1u;
-    if (cs == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709) return 2u;
-    return 0u;
-}
-
-DXGI_FORMAT depth_srv_format(DXGI_FORMAT tex_fmt) {
-    switch (tex_fmt) {
-    case DXGI_FORMAT_R24G8_TYPELESS:
-    case DXGI_FORMAT_D24_UNORM_S8_UINT:
-        return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
-    case DXGI_FORMAT_R32_TYPELESS:
-    case DXGI_FORMAT_D32_FLOAT:
-        return DXGI_FORMAT_R32_FLOAT;
-    case DXGI_FORMAT_R32G8X24_TYPELESS:
-    case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
-        return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
-    case DXGI_FORMAT_R16_TYPELESS:
-    case DXGI_FORMAT_D16_UNORM:
-        return DXGI_FORMAT_R16_UNORM;
-    default:
-        return DXGI_FORMAT_UNKNOWN;
-    }
-}
-
-DXGI_FORMAT depth_dsv_format(DXGI_FORMAT tex_fmt) {
-    switch (tex_fmt) {
-    case DXGI_FORMAT_R24G8_TYPELESS:
-    case DXGI_FORMAT_D24_UNORM_S8_UINT:
-        return DXGI_FORMAT_D24_UNORM_S8_UINT;
-    case DXGI_FORMAT_R32_TYPELESS:
-    case DXGI_FORMAT_D32_FLOAT:
-        return DXGI_FORMAT_D32_FLOAT;
-    case DXGI_FORMAT_R32G8X24_TYPELESS:
-    case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
-        return DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
-    case DXGI_FORMAT_R16_TYPELESS:
-    case DXGI_FORMAT_D16_UNORM:
-        return DXGI_FORMAT_D16_UNORM;
-    default:
-        return DXGI_FORMAT_UNKNOWN;
-    }
-}
-
-DXGI_FORMAT depth_typeless_format(DXGI_FORMAT tex_fmt) {
-    switch (tex_fmt) {
-    case DXGI_FORMAT_R24G8_TYPELESS:
-    case DXGI_FORMAT_D24_UNORM_S8_UINT:
-        return DXGI_FORMAT_R24G8_TYPELESS;
-    case DXGI_FORMAT_R32_TYPELESS:
-    case DXGI_FORMAT_D32_FLOAT:
-        return DXGI_FORMAT_R32_TYPELESS;
-    case DXGI_FORMAT_R32G8X24_TYPELESS:
-    case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
-        return DXGI_FORMAT_R32G8X24_TYPELESS;
-    case DXGI_FORMAT_R16_TYPELESS:
-    case DXGI_FORMAT_D16_UNORM:
-        return DXGI_FORMAT_R16_TYPELESS;
-    default:
-        return DXGI_FORMAT_UNKNOWN;
-    }
-}
 
 constexpr const char* kDrivingLineShaderSource = R"(
 struct Instance {
@@ -117,37 +47,28 @@ struct Instance {
     uint pad1;
 };
 
-cbuffer DrivingLineParams : register(b0) {
-    float4 vp_row0;
-    float4 vp_row1;
-    float4 vp_row2;
-    float4 vp_row3;
+// The game keeps the original b0 (including any D3D11.1 binding range).
+cbuffer NativeWorld : register(b0) {
+    float4 native_view[4];
+    float4 native_clip[4];
+};
+cbuffer DrivingLineParams : register(b1) {
+    float4 view_rows[3];
     float4 sector_origin;
-    float2 inv_rt_size;
     float arrow_length_m;
-    uint color_space_mode;
-
+    float road_offset_m;
+    float world_luminance;
     uint wave_spot_count;
     float audio_pulse_length_m;
     float audio_falloff_distance_m;
     float audio_intensity;
-
     float audio_glow_intensity;
     float audio_lift_intensity;
     float audio_thread_intensity;
-    uint depth_test_mode;
-
-    uint overlay_depth_mode;
-    float overlay_clear_depth;
-    float2 depth_pad;
-
+    float2 pad;
     float4 wave_spots[32];
 };
-
 StructuredBuffer<Instance> g_instances : register(t0);
-Texture2D<float> g_scene_depth : register(t1);
-Texture2D<float> g_overlay_depth : register(t2);
-SamplerState g_depth_samp : register(s0);
 
 struct PSIn {
     float4 pos : SV_POSITION;
@@ -157,11 +78,6 @@ struct PSIn {
     nointerpolation uint kind  : TEXCOORD3;
     nointerpolation float wave_intensity : TEXCOORD4;
     nointerpolation float extra_intensity : TEXCOORD5;
-};
-
-struct PSOutCoverage {
-    float4 color    : SV_Target0;
-    float4 coverage : SV_Target1;
 };
 
 float sample_wave(float dist_ahead) {
@@ -219,7 +135,7 @@ PSIn vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         up = u_new;
     }
 
-    float road_offset = 0.12;
+    float road_offset = road_offset_m;
     float lift = road_offset;
     float half_w = 0.55;
     float half_l = max(arrow_length_m, 0.45) * 0.5;
@@ -260,7 +176,24 @@ PSIn vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 
     float3 world_pos = center + right * sx + fwd * sz - sector_origin.xyz;
     float4 p4 = float4(world_pos, 1.0);
-    o.pos = float4(dot(vp_row0, p4), dot(vp_row1, p4), dot(vp_row2, p4), dot(vp_row3, p4));
+    float3 v = float3(dot(view_rows[0], p4), dot(view_rows[1], p4), dot(view_rows[2], p4));
+    // P = native_clip * inverse(native_view). Cancel the model basis while
+    // retaining the game's actual projection, reversed Z and temporal jitter.
+    float3 a = native_view[0].xyz;
+    float3 b = native_view[1].xyz;
+    float3 c = native_view[2].xyz;
+    float3 x = cross(b, c);
+    float3 y = cross(c, a);
+    float3 z = cross(a, b);
+    float inv_det = rcp(dot(a, x));
+    float p00 = dot(native_clip[0].xyz, x) * inv_det;
+    float p02 = dot(native_clip[0].xyz, z) * inv_det;
+    float p11 = dot(native_clip[1].xyz, y) * inv_det;
+    float p12 = dot(native_clip[1].xyz, z) * inv_det;
+    float p22 = dot(native_clip[2].xyz, z) * inv_det;
+    float p23 = native_clip[2].w - p22 * native_view[2].w;
+    o.pos = float4(p00 * v.x + p02 * v.z, p11 * v.y + p12 * v.z,
+                   p22 * v.z + p23, -v.z);
     o.uv = uv;
     o.band = inst.band;
     o.shape = inst.shape;
@@ -276,50 +209,11 @@ float3 srgb_to_linear(float3 c) {
     return lerp(hi, lo, step(c, 0.04045));
 }
 
-float3 rec709_to_rec2020(float3 c) {
-    return float3(
-        dot(c, float3(0.6274040, 0.3292820, 0.0433136)),
-        dot(c, float3(0.0690970, 0.9195400, 0.0113612)),
-        dot(c, float3(0.0163916, 0.0880132, 0.8955950))
-    );
-}
-
-float3 linear_to_pq(float3 linear_rgb) {
-    static const float m1 = 0.1593017578125;
-    static const float m2 = 78.84375;
-    static const float c1 = 0.8359375;
-    static const float c2 = 18.8515625;
-    static const float c3 = 18.6875;
-    float3 y = max(linear_rgb, 0.0) * (203.0 / 10000.0);
-    float3 p = pow(y, m1);
-    return pow((c1 + c2 * p) / (1.0 + c3 * p), m2);
-}
-
 float4 encode_output(float3 srgb_rgb, float alpha) {
-    if (color_space_mode == 0u) {
-        return float4(srgb_rgb * alpha, alpha);
-    }
-    float3 lin = srgb_to_linear(srgb_rgb);
-    if (color_space_mode == 1u) {
-        float3 pq = linear_to_pq(rec709_to_rec2020(lin));
-        return float4(pq * alpha, alpha);
-    }
-    return float4(lin * (203.0 / 80.0) * alpha, alpha);
+    return float4(srgb_to_linear(srgb_rgb) * (world_luminance * alpha), alpha);
 }
 
 float4 eval_pixel(PSIn input) {
-    if (overlay_depth_mode != 0u) {
-        float2 suv = input.pos.xy * inv_rt_size;
-        float ov_z = g_overlay_depth.SampleLevel(g_depth_samp, suv, 0.0);
-        if (abs(ov_z - overlay_clear_depth) > 1e-5) discard;
-    }
-    if (depth_test_mode != 0u) {
-        float2 suv = input.pos.xy * inv_rt_size;
-        float scene_z = g_scene_depth.SampleLevel(g_depth_samp, suv, 0.0);
-        if (depth_test_mode == 1u && input.pos.z > scene_z + 1e-5) discard;
-        if (depth_test_mode == 2u && input.pos.z < scene_z - 1e-5) discard;
-    }
-
     float u = input.uv.x;
     float v = input.uv.y;
 
@@ -410,21 +304,12 @@ float4 ps_main(PSIn input) : SV_TARGET {
     return eval_pixel(input);
 }
 
-PSOutCoverage ps_main_coverage(PSIn input) {
-    float4 c = eval_pixel(input);
-    PSOutCoverage o;
-    o.color = c;
-    o.coverage = float4(0.0, 0.0, 0.0, c.a);
-    return o;
-}
 )";
 
+// The native targets, viewport and VS b0 stay bound throughout the draw.
 struct DrivingLineStateGuard {
-    ID3D11DeviceContext* ctx = nullptr;
-    ID3D11RenderTargetView* rtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
-    ID3D11DepthStencilView* dsv = nullptr;
-    UINT num_vps = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
-    D3D11_VIEWPORT vps[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+    ID3D11DeviceContext* ctx;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext1> ctx1;
     ID3D11RasterizerState* rs = nullptr;
     ID3D11BlendState* bs = nullptr;
     FLOAT bf[4]{};
@@ -433,50 +318,66 @@ struct DrivingLineStateGuard {
     UINT sref = 0;
     ID3D11VertexShader* vs = nullptr;
     ID3D11GeometryShader* gs = nullptr;
+    ID3D11HullShader* hs = nullptr;
+    ID3D11DomainShader* ds = nullptr;
     ID3D11PixelShader* ps = nullptr;
+    ID3D11ClassInstance* vs_classes[D3D11_SHADER_MAX_INTERFACES]{};
+    ID3D11ClassInstance* gs_classes[D3D11_SHADER_MAX_INTERFACES]{};
+    ID3D11ClassInstance* hs_classes[D3D11_SHADER_MAX_INTERFACES]{};
+    ID3D11ClassInstance* ds_classes[D3D11_SHADER_MAX_INTERFACES]{};
+    ID3D11ClassInstance* ps_classes[D3D11_SHADER_MAX_INTERFACES]{};
+    UINT vs_count = D3D11_SHADER_MAX_INTERFACES, gs_count = D3D11_SHADER_MAX_INTERFACES;
+    UINT hs_count = D3D11_SHADER_MAX_INTERFACES, ds_count = D3D11_SHADER_MAX_INTERFACES;
+    UINT ps_count = D3D11_SHADER_MAX_INTERFACES;
     ID3D11Buffer* vs_cb = nullptr;
     ID3D11Buffer* ps_cb = nullptr;
+    UINT vs_first = 0, vs_size = 0, ps_first = 0, ps_size = 0;
     ID3D11ShaderResourceView* vs_srv = nullptr;
-    ID3D11ShaderResourceView* ps_srvs[2]{};
-    ID3D11SamplerState* ps_samp = nullptr;
     D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
     ID3D11InputLayout* il = nullptr;
 
     explicit DrivingLineStateGuard(ID3D11DeviceContext* c) : ctx(c) {
-        ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, &dsv);
-        ctx->RSGetViewports(&num_vps, vps);
         ctx->RSGetState(&rs);
         ctx->OMGetBlendState(&bs, bf, &sm);
         ctx->OMGetDepthStencilState(&dss, &sref);
-        ctx->VSGetShader(&vs, nullptr, nullptr);
-        ctx->GSGetShader(&gs, nullptr, nullptr);
-        ctx->PSGetShader(&ps, nullptr, nullptr);
-        ctx->VSGetConstantBuffers(0, 1, &vs_cb);
-        ctx->PSGetConstantBuffers(0, 1, &ps_cb);
+        ctx->VSGetShader(&vs, vs_classes, &vs_count);
+        ctx->GSGetShader(&gs, gs_classes, &gs_count);
+        ctx->HSGetShader(&hs, hs_classes, &hs_count);
+        ctx->DSGetShader(&ds, ds_classes, &ds_count);
+        ctx->PSGetShader(&ps, ps_classes, &ps_count);
+        if (SUCCEEDED(ctx->QueryInterface(IID_PPV_ARGS(&ctx1)))) {
+            ctx1->VSGetConstantBuffers1(1, 1, &vs_cb, &vs_first, &vs_size);
+            ctx1->PSGetConstantBuffers1(1, 1, &ps_cb, &ps_first, &ps_size);
+        } else {
+            ctx->VSGetConstantBuffers(1, 1, &vs_cb);
+            ctx->PSGetConstantBuffers(1, 1, &ps_cb);
+        }
         ctx->VSGetShaderResources(0, 1, &vs_srv);
-        ctx->PSGetShaderResources(1, 2, ps_srvs);
-        ctx->PSGetSamplers(0, 1, &ps_samp);
         ctx->IAGetPrimitiveTopology(&topo);
         ctx->IAGetInputLayout(&il);
     }
-
     ~DrivingLineStateGuard() {
-        ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, dsv);
-        for (auto*& r : rtvs) { if (r) r->Release(); }
-        if (dsv) dsv->Release();
-        ctx->RSSetViewports(num_vps, vps);
         ctx->RSSetState(rs); if (rs) rs->Release();
         ctx->OMSetBlendState(bs, bf, sm); if (bs) bs->Release();
         ctx->OMSetDepthStencilState(dss, sref); if (dss) dss->Release();
-        ctx->VSSetShader(vs, nullptr, 0); if (vs) vs->Release();
-        ctx->GSSetShader(gs, nullptr, 0); if (gs) gs->Release();
-        ctx->PSSetShader(ps, nullptr, 0); if (ps) ps->Release();
-        ctx->VSSetConstantBuffers(0, 1, &vs_cb); if (vs_cb) vs_cb->Release();
-        ctx->PSSetConstantBuffers(0, 1, &ps_cb); if (ps_cb) ps_cb->Release();
+        ctx->VSSetShader(vs, vs_classes, vs_count); if (vs) vs->Release();
+        ctx->GSSetShader(gs, gs_classes, gs_count); if (gs) gs->Release();
+        ctx->HSSetShader(hs, hs_classes, hs_count); if (hs) hs->Release();
+        ctx->DSSetShader(ds, ds_classes, ds_count); if (ds) ds->Release();
+        ctx->PSSetShader(ps, ps_classes, ps_count); if (ps) ps->Release();
+        for (auto* classes : {vs_classes, gs_classes, hs_classes, ds_classes, ps_classes}) {
+            for (UINT i = 0; i < D3D11_SHADER_MAX_INTERFACES && classes[i]; ++i) classes[i]->Release();
+        }
+        if (ctx1) {
+            ctx1->VSSetConstantBuffers1(1, 1, &vs_cb, &vs_first, &vs_size);
+            ctx1->PSSetConstantBuffers1(1, 1, &ps_cb, &ps_first, &ps_size);
+        } else {
+            ctx->VSSetConstantBuffers(1, 1, &vs_cb);
+            ctx->PSSetConstantBuffers(1, 1, &ps_cb);
+        }
+        if (vs_cb) vs_cb->Release();
+        if (ps_cb) ps_cb->Release();
         ctx->VSSetShaderResources(0, 1, &vs_srv); if (vs_srv) vs_srv->Release();
-        ctx->PSSetShaderResources(1, 2, ps_srvs);
-        for (auto*& s : ps_srvs) { if (s) s->Release(); }
-        ctx->PSSetSamplers(0, 1, &ps_samp); if (ps_samp) ps_samp->Release();
         ctx->IASetPrimitiveTopology(topo);
         ctx->IASetInputLayout(il); if (il) il->Release();
     }
@@ -489,6 +390,8 @@ DrivingLineFrame build_gpu_driving_line_frame(std::span<const satnav::Segment> s
                                               const satnav::DrivingLine& config) {
     DrivingLineFrame frame;
     frame.arrow_length_m = config.arrow_length_m;
+    frame.road_offset_m = config.road_offset_m;
+    frame.world_luminance = config.world_luminance;
     frame.audio_reactive = config.audio_reactive;
     frame.audio_pulse_length_m = config.audio_pulse_length_m;
     frame.audio_falloff_distance_m = config.audio_falloff_distance_m;
@@ -549,21 +452,18 @@ bool Dx11DrivingLineRenderer::init(ID3D11Device* device, ID3D11DeviceContext* co
     device_ = device;
     context_ = context;
 
-    Microsoft::WRL::ComPtr<ID3DBlob> vs_blob, ps_blob, ps_cov_blob, err_blob;
+    Microsoft::WRL::ComPtr<ID3DBlob> vs_blob, ps_blob, err_blob;
     const std::size_t len = std::strlen(kDrivingLineShaderSource);
     if (FAILED(D3DCompile(kDrivingLineShaderSource, len, "driving_line.hlsl", nullptr, nullptr,
                           "vs_main", "vs_5_0", 0, 0, &vs_blob, &err_blob)) ||
         FAILED(D3DCompile(kDrivingLineShaderSource, len, "driving_line.hlsl", nullptr, nullptr,
-                          "ps_main", "ps_5_0", 0, 0, &ps_blob, &err_blob)) ||
-        FAILED(D3DCompile(kDrivingLineShaderSource, len, "driving_line.hlsl", nullptr, nullptr,
-                          "ps_main_coverage", "ps_5_0", 0, 0, &ps_cov_blob, &err_blob))) {
+                          "ps_main", "ps_5_0", 0, 0, &ps_blob, &err_blob))) {
         if (error) *error = err_blob ? static_cast<const char*>(err_blob->GetBufferPointer()) : "Driving line shader compile failed";
         shutdown();
         return false;
     }
     if (FAILED(device_->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &vs_)) ||
-        FAILED(device_->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nullptr, &ps_)) ||
-        FAILED(device_->CreatePixelShader(ps_cov_blob->GetBufferPointer(), ps_cov_blob->GetBufferSize(), nullptr, &ps_coverage_))) {
+        FAILED(device_->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nullptr, &ps_))) {
         shutdown();
         return false;
     }
@@ -579,7 +479,7 @@ bool Dx11DrivingLineRenderer::init(ID3D11Device* device, ID3D11DeviceContext* co
     }
 
     D3D11_BLEND_DESC bd{};
-    bd.IndependentBlendEnable = TRUE;
+    bd.IndependentBlendEnable = FALSE;
     bd.RenderTarget[0].BlendEnable = TRUE;
     bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
     bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
@@ -587,9 +487,8 @@ bool Dx11DrivingLineRenderer::init(ID3D11Device* device, ID3D11DeviceContext* co
     bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
     bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
     bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
-    bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-    bd.RenderTarget[1] = bd.RenderTarget[0];
-    bd.RenderTarget[1].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALPHA;
+    bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED |
+        D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
     if (FAILED(device_->CreateBlendState(&bd, &blend_state_))) {
         shutdown();
         return false;
@@ -605,30 +504,10 @@ bool Dx11DrivingLineRenderer::init(ID3D11Device* device, ID3D11DeviceContext* co
     }
 
     D3D11_DEPTH_STENCIL_DESC dsd{};
-    dsd.DepthEnable = FALSE;
-    dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
-    if (FAILED(device_->CreateDepthStencilState(&dsd, &depth_disabled_state_))) {
-        shutdown();
-        return false;
-    }
     dsd.DepthEnable = TRUE;
-    dsd.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
-    if (FAILED(device_->CreateDepthStencilState(&dsd, &depth_le_state_))) {
-        shutdown();
-        return false;
-    }
+    dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
     dsd.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
-    if (FAILED(device_->CreateDepthStencilState(&dsd, &depth_ge_state_))) {
-        shutdown();
-        return false;
-    }
-
-    D3D11_SAMPLER_DESC sd{};
-    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
-    sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
-    sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
-    sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-    if (FAILED(device_->CreateSamplerState(&sd, &depth_sampler_))) {
+    if (FAILED(device_->CreateDepthStencilState(&dsd, &depth_state_))) {
         shutdown();
         return false;
     }
@@ -638,27 +517,13 @@ bool Dx11DrivingLineRenderer::init(ID3D11Device* device, ID3D11DeviceContext* co
 }
 
 void Dx11DrivingLineRenderer::shutdown() {
-    cached_overlay_copy_srv_.Reset();
-    cached_overlay_copy_.Reset();
-    cached_overlay_srv_.Reset();
-    cached_overlay_key_ = nullptr;
-    cached_overlay_needs_copy_ = false;
-    cached_depth_copy_srv_.Reset();
-    cached_depth_copy_.Reset();
-    cached_depth_dsv_.Reset();
-    cached_depth_srv_.Reset();
-    cached_depth_key_ = nullptr;
-    depth_sampler_.Reset();
-    depth_ge_state_.Reset();
-    depth_le_state_.Reset();
-    depth_disabled_state_.Reset();
+    depth_state_.Reset();
     rasterizer_state_.Reset();
     blend_state_.Reset();
     instance_srv_.Reset();
     instance_buf_.Reset();
     instance_capacity_ = 0;
     params_cb_.Reset();
-    ps_coverage_.Reset();
     ps_.Reset();
     vs_.Reset();
     context_.Reset();
@@ -699,191 +564,24 @@ bool Dx11DrivingLineRenderer::ensure_instance_buffer(std::size_t count) {
     return true;
 }
 
-void Dx11DrivingLineRenderer::update_depth_views(const SceneDepthSnapshot& depth,
-                                                 UINT rt_width, UINT rt_height,
-                                                 ID3D11ShaderResourceView** out_srv,
-                                                 ID3D11DepthStencilView** out_dsv,
-                                                 ID3D11ShaderResourceView** out_overlay_srv) {
-    *out_srv = nullptr;
-    *out_dsv = nullptr;
-    *out_overlay_srv = nullptr;
-    if (!depth.valid || !depth.depth_texture) return;
-
-    if (cached_depth_key_ != depth.depth_texture) {
-        cached_depth_srv_.Reset();
-        cached_depth_dsv_.Reset();
-        cached_depth_copy_srv_.Reset();
-        cached_depth_copy_.Reset();
-        cached_depth_key_ = depth.depth_texture;
-        D3D11_TEXTURE2D_DESC td{};
-        depth.depth_texture->GetDesc(&td);
-        cached_depth_w_ = td.Width;
-        cached_depth_h_ = td.Height;
-        cached_depth_samples_ = td.SampleDesc.Count;
-
-        if ((td.BindFlags & D3D11_BIND_SHADER_RESOURCE) && td.SampleDesc.Count == 1) {
-            const DXGI_FORMAT srv_fmt = depth_srv_format(td.Format);
-            if (srv_fmt != DXGI_FORMAT_UNKNOWN) {
-                D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
-                srvd.Format = srv_fmt;
-                srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-                srvd.Texture2D.MipLevels = 1;
-                device_->CreateShaderResourceView(depth.depth_texture, &srvd, &cached_depth_srv_);
-            }
-        }
-        if (td.BindFlags & D3D11_BIND_DEPTH_STENCIL) {
-            const DXGI_FORMAT dsv_fmt = depth_dsv_format(td.Format);
-            if (dsv_fmt != DXGI_FORMAT_UNKNOWN) {
-                D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{};
-                dsvd.Format = dsv_fmt;
-                dsvd.ViewDimension = td.SampleDesc.Count > 1 ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
-                dsvd.Flags = D3D11_DSV_READ_ONLY_DEPTH;
-                device_->CreateDepthStencilView(depth.depth_texture, &dsvd, &cached_depth_dsv_);
-            }
-        }
-        // If we cannot bind as SRV directly (non-typeless or missing SRV bind flag) and
-        // size differs from RT, create a typeless copy target for GPU-only CopyResource.
-        if (!cached_depth_srv_ && td.SampleDesc.Count == 1) {
-            const DXGI_FORMAT typeless = depth_typeless_format(td.Format);
-            const DXGI_FORMAT srv_fmt = depth_srv_format(td.Format);
-            if (typeless != DXGI_FORMAT_UNKNOWN && srv_fmt != DXGI_FORMAT_UNKNOWN) {
-                D3D11_TEXTURE2D_DESC ctd = td;
-                ctd.Format = typeless;
-                ctd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                ctd.MiscFlags = 0;
-                if (SUCCEEDED(device_->CreateTexture2D(&ctd, nullptr, &cached_depth_copy_))) {
-                    D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
-                    srvd.Format = srv_fmt;
-                    srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-                    srvd.Texture2D.MipLevels = 1;
-                    device_->CreateShaderResourceView(cached_depth_copy_.Get(), &srvd, &cached_depth_copy_srv_);
-                }
-            }
-        }
-    }
-
-    if (cached_depth_dsv_ && cached_depth_w_ == rt_width && cached_depth_h_ == rt_height && cached_depth_samples_ == 1) {
-        *out_dsv = cached_depth_dsv_.Get();
-    } else if (cached_depth_srv_) {
-        *out_srv = cached_depth_srv_.Get();
-    } else if (cached_depth_copy_ && cached_depth_copy_srv_) {
-        context_->CopyResource(cached_depth_copy_.Get(), depth.depth_texture);
-        *out_srv = cached_depth_copy_srv_.Get();
-    }
-
-    if (depth.overlay_depth_texture && depth.overlay_depth_texture != depth.depth_texture) {
-        if (cached_overlay_key_ != depth.overlay_depth_texture) {
-            cached_overlay_srv_.Reset();
-            cached_overlay_copy_srv_.Reset();
-            cached_overlay_copy_.Reset();
-            cached_overlay_key_ = depth.overlay_depth_texture;
-            cached_overlay_needs_copy_ = false;
-            D3D11_TEXTURE2D_DESC td{};
-            depth.overlay_depth_texture->GetDesc(&td);
-            if (td.SampleDesc.Count == 1) {
-                const DXGI_FORMAT srv_fmt = depth_srv_format(td.Format);
-                if ((td.BindFlags & D3D11_BIND_SHADER_RESOURCE) && srv_fmt != DXGI_FORMAT_UNKNOWN) {
-                    D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
-                    srvd.Format = srv_fmt;
-                    srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-                    srvd.Texture2D.MipLevels = 1;
-                    device_->CreateShaderResourceView(depth.overlay_depth_texture, &srvd, &cached_overlay_srv_);
-                }
-                if (!cached_overlay_srv_) {
-                    const DXGI_FORMAT typeless = depth_typeless_format(td.Format);
-                    if (typeless != DXGI_FORMAT_UNKNOWN && srv_fmt != DXGI_FORMAT_UNKNOWN) {
-                        D3D11_TEXTURE2D_DESC ctd = td;
-                        ctd.Format = typeless;
-                        ctd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                        ctd.MiscFlags = 0;
-                        if (SUCCEEDED(device_->CreateTexture2D(&ctd, nullptr, &cached_overlay_copy_))) {
-                            D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
-                            srvd.Format = srv_fmt;
-                            srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-                            srvd.Texture2D.MipLevels = 1;
-                            if (SUCCEEDED(device_->CreateShaderResourceView(cached_overlay_copy_.Get(), &srvd, &cached_overlay_copy_srv_))) {
-                                cached_overlay_needs_copy_ = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (cached_overlay_srv_) {
-            *out_overlay_srv = cached_overlay_srv_.Get();
-        } else if (cached_overlay_needs_copy_ && cached_overlay_copy_ && cached_overlay_copy_srv_) {
-            context_->CopyResource(cached_overlay_copy_.Get(), depth.overlay_depth_texture);
-            *out_overlay_srv = cached_overlay_copy_srv_.Get();
-        }
-    }
-}
-
-bool Dx11DrivingLineRenderer::render_to_rtv(ID3D11RenderTargetView* rtv,
-                                            UINT width, UINT height,
-                                            const DrivingLineFrame& frame,
-                                            const CameraSnapshot& camera,
-                                            const SceneDepthSnapshot& depth,
-                                            ID3D11RenderTargetView* ui_coverage_rtv,
-                                            DXGI_COLOR_SPACE_TYPE color_space) {
-    if (!initialized_ || !rtv || !camera.valid || frame.instances.empty() || width == 0 || height == 0) {
-        return false;
-    }
+bool Dx11DrivingLineRenderer::render_world(const DrivingLineFrame& frame,
+                                            const CameraSnapshot& camera) {
+    if (!initialized_ || !camera.valid || frame.instances.empty()) return false;
     if (!ensure_instance_buffer(frame.instances.size())) return false;
-
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context_->Map(instance_buf_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
     std::memcpy(mapped.pData, frame.instances.data(), frame.instances.size() * sizeof(GpuDrivingLineInstance));
     context_->Unmap(instance_buf_.Get(), 0);
-
-    ID3D11ShaderResourceView* depth_srv = nullptr;
-    ID3D11DepthStencilView* depth_dsv = nullptr;
-    ID3D11ShaderResourceView* overlay_srv = nullptr;
-    update_depth_views(depth, width, height, &depth_srv, &depth_dsv, &overlay_srv);
-
-    const bool reversed_z = depth.has_clear_depth
-        ? (depth.clear_depth < 0.5f)
-        : (depth.depth_func == D3D11_COMPARISON_GREATER ||
-           depth.depth_func == D3D11_COMPARISON_GREATER_EQUAL);
-    const bool proj_reversed_z = camera.projection.m[14] > 0.0f;
-
     const Mat4 view = make_view_matrix(camera.position, camera.rotation);
-    Mat4 proj = camera.projection;
-    // If projection Z convention disagrees with the scene depth buffer, convert Z-row.
-    if (depth.valid && (proj_reversed_z != reversed_z)) {
-        if (reversed_z && std::fabs(proj.m[10]) > 1e-4f) {
-            // ETS2 DX11 uses infinite-far reversed-Z (z_ndc = z_near / d), whereas
-            // ETS2LACameraProps supplies a finite-far standard-Z matrix (m10 = -f/(f-n),
-            // m14 = -f*n/(f-n)). Recover exact z_near = |m14 / m10| so distant arrows do
-            // not sink behind the road due to the finite-far offset (-n/f).
-            const float z_near = std::fabs(proj.m[14] / proj.m[10]);
-            proj.m[2] = 0.0f;
-            proj.m[6] = 0.0f;
-            proj.m[10] = 0.0f;
-            proj.m[14] = z_near;
-        } else {
-            proj.m[2]  = proj.m[3]  - proj.m[2];
-            proj.m[6]  = proj.m[7]  - proj.m[6];
-            proj.m[10] = proj.m[11] - proj.m[10];
-            proj.m[14] = proj.m[15] - proj.m[14];
-        }
-    }
-    const Mat4 vp = mat4_mul(proj, view);
-
-    if (FAILED(context_->Map(params_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
     DrivingLineConstants c{};
-    // Transpose column-major Mat4 into row-major rows for dot(vp_row, p4) in HLSL.
-    for (int row = 0; row < 4; ++row) {
-        for (int col = 0; col < 4; ++col) {
-            c.vp[row * 4 + col] = vp.m[col * 4 + row];
-        }
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 4; ++col) c.view[row * 4 + col] = view.m[col * 4 + row];
     }
     c.sector_origin[0] = static_cast<float>(camera.sector_x) * kSectorSize;
-    c.sector_origin[1] = 0.0f;
     c.sector_origin[2] = static_cast<float>(camera.sector_z) * kSectorSize;
-    c.inv_rt_size[0] = 1.0f / static_cast<float>(width);
-    c.inv_rt_size[1] = 1.0f / static_cast<float>(height);
     c.arrow_length_m = frame.arrow_length_m;
-    c.color_space_mode = classify_color_space(color_space);
+    c.road_offset_m = frame.road_offset_m;
+    c.world_luminance = frame.world_luminance;
     c.wave_spot_count = frame.audio_reactive ? frame.wave_spot_count : 0u;
     c.audio_pulse_length_m = frame.audio_pulse_length_m;
     c.audio_falloff_distance_m = frame.audio_falloff_distance_m;
@@ -891,63 +589,31 @@ bool Dx11DrivingLineRenderer::render_to_rtv(ID3D11RenderTargetView* rtv,
     c.audio_glow_intensity = frame.audio_glow_intensity;
     c.audio_lift_intensity = frame.audio_lift_intensity;
     c.audio_thread_intensity = frame.audio_thread_intensity;
-    c.depth_test_mode = depth_srv ? (reversed_z ? 2u : 1u) : 0u;
-    c.overlay_depth_mode = overlay_srv ? 1u : 0u;
-    c.overlay_clear_depth = depth.has_clear_depth ? depth.clear_depth : (reversed_z ? 0.0f : 1.0f);
     for (std::uint32_t i = 0; i < c.wave_spot_count; ++i) {
         c.wave_spots[i][0] = frame.wave_spots[i].distance_m;
         c.wave_spots[i][1] = frame.wave_spots[i].strength;
     }
+    if (FAILED(context_->Map(params_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
     std::memcpy(mapped.pData, &c, sizeof(c));
     context_->Unmap(params_cb_.Get(), 0);
-
     DrivingLineStateGuard guard(context_.Get());
-
-    if (ui_coverage_rtv) {
-        ID3D11RenderTargetView* targets[2]{rtv, ui_coverage_rtv};
-        context_->OMSetRenderTargets(2, targets, depth_dsv);
-    } else {
-        context_->OMSetRenderTargets(1, &rtv, depth_dsv);
-    }
-
-    D3D11_VIEWPORT vp_rect{};
-    vp_rect.Width = static_cast<float>(width);
-    vp_rect.Height = static_cast<float>(height);
-    vp_rect.MinDepth = depth.has_viewport_depth ? depth.min_depth : 0.0f;
-    vp_rect.MaxDepth = depth.has_viewport_depth ? depth.max_depth : 1.0f;
-    context_->RSSetViewports(1, &vp_rect);
-
-    const FLOAT bf[4]{0, 0, 0, 0};
+    const FLOAT bf[4]{};
     context_->OMSetBlendState(blend_state_.Get(), bf, 0xffffffffu);
-    context_->OMSetDepthStencilState(
-        depth_dsv ? (reversed_z ? depth_ge_state_.Get() : depth_le_state_.Get()) : depth_disabled_state_.Get(), 0);
+    context_->OMSetDepthStencilState(depth_state_.Get(), 0);
     context_->RSSetState(rasterizer_state_.Get());
     context_->IASetInputLayout(nullptr);
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
     context_->VSSetShader(vs_.Get(), nullptr, 0);
     context_->GSSetShader(nullptr, nullptr, 0);
-    context_->PSSetShader(ui_coverage_rtv ? ps_coverage_.Get() : ps_.Get(), nullptr, 0);
-
+    context_->HSSetShader(nullptr, nullptr, 0);
+    context_->DSSetShader(nullptr, nullptr, 0);
+    context_->PSSetShader(ps_.Get(), nullptr, 0);
     ID3D11Buffer* cb = params_cb_.Get();
     ID3D11ShaderResourceView* inst_srv = instance_srv_.Get();
-    context_->VSSetConstantBuffers(0, 1, &cb);
-    context_->PSSetConstantBuffers(0, 1, &cb);
+    context_->VSSetConstantBuffers(1, 1, &cb);
+    context_->PSSetConstantBuffers(1, 1, &cb);
     context_->VSSetShaderResources(0, 1, &inst_srv);
-    if (depth_srv || overlay_srv) {
-        ID3D11ShaderResourceView* srvs[2] = {depth_srv, overlay_srv};
-        ID3D11SamplerState* samp = depth_sampler_.Get();
-        context_->PSSetShaderResources(1, 2, srvs);
-        context_->PSSetSamplers(0, 1, &samp);
-    }
-
     context_->DrawInstanced(6, static_cast<UINT>(frame.instances.size()), 0, 0);
-
-    ID3D11ShaderResourceView* null_srv = nullptr;
-    context_->VSSetShaderResources(0, 1, &null_srv);
-    if (depth_srv) {
-        context_->PSSetShaderResources(1, 1, &null_srv);
-    }
     return true;
 }
 

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <d3d11.h>
-#include <dxgi1_4.h>
 #include <wrl/client.h>
 
 #include <array>
@@ -10,7 +9,6 @@
 #include <string>
 #include <vector>
 
-#include "hud/dx11_cab_capture.hpp"
 #include "hud/hud_types.hpp"
 #include "route/audio_wave.hpp"
 #include "route/route.hpp"
@@ -39,6 +37,8 @@ struct DrivingLineFrame {
     std::array<satnav::WaveSpot, satnav::TraceWave::max_active_spots> wave_spots{};
     std::uint32_t wave_spot_count = 0;
     float arrow_length_m = 0.90f;
+    float road_offset_m = 0.12f;
+    float world_luminance = 0.01f;
     bool audio_reactive = false;
     float audio_pulse_length_m = 6.0f;
     float audio_falloff_distance_m = 250.0f;
@@ -67,22 +67,12 @@ public:
     void shutdown();
     bool is_initialized() const { return initialized_; }
 
-    // Renders the driving line onto `rtv` using `camera` for 3D projection and optional
-    // `depth` for scene occlusion (via depth SRV or read-only DSV).
-    bool render_to_rtv(ID3D11RenderTargetView* rtv,
-                       UINT width, UINT height,
-                       const DrivingLineFrame& frame,
-                       const CameraSnapshot& camera,
-                       const SceneDepthSnapshot& depth = {},
-                       ID3D11RenderTargetView* ui_coverage_rtv = nullptr,
-                       DXGI_COLOR_SPACE_TYPE color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+    // Draw into the active native world targets using the native VS b0 projection.
+    // Caller supplies the sector-local world camera pose from the current frame.
+    bool render_world(const DrivingLineFrame& frame, const CameraSnapshot& camera);
 
 private:
     bool ensure_instance_buffer(std::size_t count);
-    void update_depth_views(const SceneDepthSnapshot& depth, UINT rt_width, UINT rt_height,
-                            ID3D11ShaderResourceView** out_srv,
-                            ID3D11DepthStencilView** out_dsv,
-                            ID3D11ShaderResourceView** out_overlay_srv);
 
     bool initialized_ = false;
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
@@ -90,7 +80,6 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vs_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_coverage_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> params_cb_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> instance_buf_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> instance_srv_;
@@ -98,27 +87,8 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_state_;
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> rasterizer_state_;
-    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> depth_disabled_state_;
-    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> depth_le_state_;
-    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> depth_ge_state_;
-    Microsoft::WRL::ComPtr<ID3D11SamplerState> depth_sampler_;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> depth_state_;
 
-    // Cached primary depth views keyed by raw texture pointer
-    ID3D11Texture2D* cached_depth_key_ = nullptr;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cached_depth_srv_;
-    Microsoft::WRL::ComPtr<ID3D11DepthStencilView> cached_depth_dsv_;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> cached_depth_copy_;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cached_depth_copy_srv_;
-    UINT cached_depth_w_ = 0;
-    UINT cached_depth_h_ = 0;
-    UINT cached_depth_samples_ = 1;
-
-    // Cached overlay depth SRV (for separate cab interior depth pass)
-    ID3D11Texture2D* cached_overlay_key_ = nullptr;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cached_overlay_srv_;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> cached_overlay_copy_;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cached_overlay_copy_srv_;
-    bool cached_overlay_needs_copy_ = false;
 };
 
 } // namespace hud

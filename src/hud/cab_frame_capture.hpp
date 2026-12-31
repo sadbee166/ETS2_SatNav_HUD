@@ -29,4 +29,31 @@ private:
     float jitter_y_ = 0.0f;
 };
 
+// The main-view AO depth pass, lighting composition and forward draw must share
+// the captured depth target. A frame can claim its world injection only once.
+class WorldPassGate {
+public:
+    void observe_depth(const void* depth) {
+        if (!claimed_ && depth && depth != depth_) {
+            depth_ = depth;
+            color_ = nullptr;
+        }
+    }
+    void observe_composition(const void* color, const void* depth) {
+        if (!claimed_ && depth_ && depth == depth_) color_ = color;
+    }
+    bool has_depth() const { return depth_ && !claimed_; }
+    bool has_composition() const { return has_depth() && color_; }
+    bool claim(const void* color, const void* depth, bool world_viewport) {
+        if (!has_composition() || !world_viewport || color != color_ || depth != depth_) return false;
+        claimed_ = true;
+        return true;
+    }
+    void reset() { *this = {}; }
+private:
+    const void* depth_ = nullptr;
+    const void* color_ = nullptr;
+    bool claimed_ = false;
+};
+
 } // namespace hud
