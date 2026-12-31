@@ -843,9 +843,16 @@ void test_world_pass_gate() {
     int world_depth, mirror_depth, world_color, mirror_color;
     CHECK(!gate.claim(&world_color, &world_depth, true));
     gate.observe_depth(&world_depth);
+    gate.observe_lighting(&mirror_depth);
+    gate.observe_composition(&world_color, &world_depth);
+    CHECK(!gate.observe_composition_draw(&world_color, &world_depth, true));
+    gate.observe_lighting(&world_depth);
     gate.observe_composition(&mirror_color, &mirror_depth);
     CHECK(!gate.claim(&mirror_color, &mirror_depth, true));
     gate.observe_composition(&world_color, &world_depth);
+    CHECK(!gate.claim(&world_color, &world_depth, true));
+    CHECK(!gate.observe_composition_draw(&world_color, &world_depth, false));
+    CHECK(gate.observe_composition_draw(&world_color, &world_depth, true));
     CHECK(!gate.claim(&world_color, &world_depth, false)); // cab viewport
     CHECK(!gate.claim(&mirror_color, &world_depth, true));
     CHECK(!gate.claim(&world_color, &mirror_depth, true));
@@ -854,7 +861,9 @@ void test_world_pass_gate() {
     gate.reset();
     CHECK(!gate.claim(&world_color, &world_depth, true));
     gate.observe_depth(&world_depth);
+    gate.observe_lighting(&world_depth);
     gate.observe_composition(&world_color, &world_depth);
+    CHECK(gate.observe_composition_draw(&world_color, &world_depth, true));
     CHECK(gate.claim(&world_color, &world_depth, true));
 }
 

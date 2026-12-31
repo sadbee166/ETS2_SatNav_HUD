@@ -40,6 +40,7 @@ public:
     void set_config_revision(std::uint32_t revision);
 
     void set_world_pass_callback(WorldPassCallback callback);
+    void set_backbuffer_size(UINT width, UINT height);
 
     // True if at least one cab pixel-shader draw was dispatched since the last end_frame().
     bool has_cab_this_frame() const;

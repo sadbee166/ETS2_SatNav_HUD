@@ -130,9 +130,6 @@ int main(int argc, char** argv) try {
     if (argc == 3 && std::string_view(argv[1]) == "--world-fixture") {
         // Replay the capture's actual PS bytecode through MinHook, with small
         // synthetic attachment sets. Keep native binaries outside the repository.
-        check(MH_Initialize() == MH_OK, "Initialize world pass hooks");
-        hud::Dx11CabCapture capture;
-        check(capture.install(), "Install world pass hooks");
         auto shader = [&](const char* file) {
             std::ifstream stream(std::filesystem::path(argv[2]) / file, std::ios::binary);
             std::vector<char> bytes((std::istreambuf_iterator<char>(stream)), {});
@@ -144,6 +141,11 @@ int main(int argc, char** argv) try {
         auto depth_ps = shader("main_depth.cso");
         auto compose_ps = shader("composition.cso");
         auto forward_ps = shader("forward.cso");
+        // Regress shader objects created before the telemetry plugin hooks exist.
+        check(MH_Initialize() == MH_OK, "Initialize world pass hooks");
+        hud::Dx11CabCapture capture;
+        check(capture.install(), "Install world pass hooks");
+        capture.set_backbuffer_size(kWidth, kHeight);
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = kWidth; desc.Height = kHeight; desc.MipLevels = 1; desc.ArraySize = 1;
         desc.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
@@ -161,6 +163,19 @@ int main(int argc, char** argv) try {
         check(SUCCEEDED(device->CreateDepthStencilView(mirror_tex.Get(), nullptr, &mirror_dsv)), "Create mirror DSV");
         auto ao_tex = create_rt_texture(device.Get(), kWidth, kHeight, DXGI_FORMAT_R16_FLOAT);
         auto color_tex = create_rt_texture(device.Get(), kWidth, kHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        auto gbuffer1 = create_rt_texture(device.Get(), kWidth, kHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        auto gbuffer2 = create_rt_texture(device.Get(), kWidth, kHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        auto gbuffer3 = create_rt_texture(device.Get(), kWidth, kHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        auto gbuffer4 = create_rt_texture(device.Get(), kWidth, kHeight, DXGI_FORMAT_R16G16B16A16_UINT);
+        ComPtr<ID3D11RenderTargetView> gbuffer_views[4];
+        ID3D11Texture2D* gbuffer_textures[]{gbuffer1.Get(), gbuffer2.Get(), gbuffer3.Get(), gbuffer4.Get()};
+        ID3D11RenderTargetView* gbuffer_rtvs[4]{};
+        for (int i = 0; i < 4; ++i) {
+            check(SUCCEEDED(device->CreateRenderTargetView(gbuffer_textures[i], nullptr, &gbuffer_views[i])), "Create native G-buffer target");
+            gbuffer_rtvs[i] = gbuffer_views[i].Get();
+        }
+        auto bind_gbuffer = [&] { context->OMSetRenderTargets(4, gbuffer_rtvs, dsv.Get()); };
+        auto bind_lighting = [&] { context->OMSetRenderTargets(2, gbuffer_rtvs, dsv.Get()); };
         ComPtr<ID3D11RenderTargetView> ao, color;
         check(SUCCEEDED(device->CreateRenderTargetView(ao_tex.Get(), nullptr, &ao)), "Create AO target");
         check(SUCCEEDED(device->CreateRenderTargetView(color_tex.Get(), nullptr, &color)), "Create composition target");
@@ -186,7 +201,9 @@ int main(int argc, char** argv) try {
         };
         draw(forward_ps.Get(), color.Get(), dsv.Get(), 0.01f, 0.9f);
         check(calls == 0, "No injection before native composition");
+        bind_gbuffer();
         draw(depth_ps.Get(), ao.Get(), ao_dsv.Get(), 0, 1);
+        bind_lighting();
         draw(compose_ps.Get(), color.Get(), mirror_dsv.Get(), 0, 1);
         draw(forward_ps.Get(), color.Get(), mirror_dsv.Get(), 0.01f, 0.9f);
         check(calls == 0, "Reject mismatched mirror depth");
@@ -197,7 +214,9 @@ int main(int argc, char** argv) try {
         draw(forward_ps.Get(), color.Get(), dsv.Get(), 0.01f, 0.9f);
         check(calls == 1, "Inject exactly once without recursive capture");
         capture.end_frame(context.Get());
-        draw(depth_ps.Get(), ao.Get(), ao_dsv.Get(), 0, 1);
+        // Main G-buffer and lighting are sufficient when SSAO is omitted.
+        bind_gbuffer();
+        bind_lighting();
         draw(compose_ps.Get(), color.Get(), dsv.Get(), 0, 1);
         draw(forward_ps.Get(), color.Get(), dsv.Get(), 0.01f, 0.9f);
         check(calls == 2, "Rearm injection on next frame");

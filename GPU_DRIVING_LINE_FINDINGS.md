@@ -14,8 +14,7 @@ four G-buffer targets, three RGBA16F and one RGBA16_UINT, and D32S8 depth.
 
 The composition shader (`47b05e6cc78dda15c83bea7004311d89`, DXBC checksum)
 writes linear HDR RGBA16F. The preceding R16_FLOAT main-depth preparation
-shader (`28be226d4bb5113ade2228b06924c3e8`) distinguishes the main view from
-its earlier mirror passes. The same underlying depth texture is bound for
+shader (`28be226d4bb5113ade2228b06924c3e8`) is present in these captures. The same underlying depth texture is bound for
 both operations. For example, in the sharp capture both use resource 7397,
 but depth preparation uses DSV 786728 and composition uses DSV 786738.
 The forward draw uses the latter DSV and the composition RTV 786737.
@@ -25,9 +24,10 @@ The first supported world-forward material uses the same RGBA16F color and
 D32S8 depth, with reversed-Z `GREATER_EQUAL` and viewport 0.01–0.9.
 The line is injected immediately before this world draw. Subsequent native
 forward material draws and temporal/post-processing passes operate on the
-same composited scene. The signature set also recognizes two other captured
-forward materials with the same VS b0 layout. No injection occurs without a
-matching main-depth/composition/forward sequence.
+same composited scene. The updated detector follows G-buffer, lighting and composition attachment
+changes, and the first world viewport draw following full-screen composition.
+It matches the main-view aspect ratio to the current backbuffer. The same
+depth resource must be used throughout.
 
 At event 12517 in the sharp capture the live VS b0 has model-to-view in
 float4 rows 0–3 and model-to-clip in rows 4–7. The recovered projection has
@@ -40,8 +40,9 @@ and sector. The world model origin is not available in this constant block.
 
 ## Runtime architecture
 
-- `Dx11CabCapture` recognizes known pixel shader checksums at creation and
-  tracks a single successful injection per frame on the immediate context.
+- `Dx11CabCapture` recognizes the main-view G-buffer, lighting and composition
+  attachment sequence during OM target binds and tracks viewport changes. Cab
+  and TAA still use their shader recognition. One world draw is allowed per frame.
 - `WindscreenHud` publishes a shared immutable driving-line frame. The callback
   obtains the current camera pose and renders using the existing attachments.
 - `Dx11DrivingLineRenderer` binds its own shaders and b1, uses native VS b0
@@ -71,9 +72,29 @@ actual captured shader bytecode and distinct views of a shared depth texture.
 Captured shader binaries are kept outside source control.
 
 Live gameplay visual and frame-time comparisons are pending. In particular,
-verify external camera, scenes with no recognized forward material, effects
-settings that alter depth preparation, DLSS scaling/jitter, rain, night
+verify external camera, scenes without a forward world draw, effects
+settings that alter lighting targets, DLSS scaling/jitter, rain, night
 exposure, camera movement and road elevation. The captures demonstrate this
 sequence in their specific settings and do not establish coverage of every
 ETS2 render configuration or that the SDK camera pose exactly matches the
 render-thread camera. FPS and temporal stability must be measured in game.
+
+## Live report and detector correction (2026-12-31)
+
+The deployed DLL matched the first build. The active ETS2 1.62.4.2 session
+reported valid route matching and camera data, with `world(depth,compose,draw)`
+remaining `0,0,0`. The user configuration had both world-line parameters.
+The initial detector required observing `CreatePixelShader` for full-screen
+shaders that can be created before telemetry plugins load. The December 4
+`moving_obj_motion/driving_through_environment/1-frame18949.rdc` replay confirms
+the same main-depth and composition checksums at events 26237 and 26539, with
+the first native world-forward draw at 26608. The sharp October capture also
+confirms OM binding counts 4/2/1 for the main G-buffer, lighting and composition.
+
+The corrected detector follows those attachment transitions regardless of
+shader creation time, including when SSAO is absent. It performs resource
+inspection at target bind time and consumes the viewport hook's tracked state.
+The fixture now creates the captured shaders before installing the hooks, and
+verifies both sequences with and without the optional AO target. All six CTest
+suites and the capture-bytecode regression pass. Live verification of the new
+DLL is pending.

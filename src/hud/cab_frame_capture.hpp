@@ -29,30 +29,51 @@ private:
     float jitter_y_ = 0.0f;
 };
 
-// The main-view AO depth pass, lighting composition and forward draw must share
-// the captured depth target. A frame can claim its world injection only once.
+// The main-view G-buffer, lighting and composition use the same depth texture.
+// A full-screen composition draw must finish before a forward draw can claim it.
 class WorldPassGate {
 public:
     void observe_depth(const void* depth) {
         if (!claimed_ && depth && depth != depth_) {
             depth_ = depth;
+            lighting_ = false;
             color_ = nullptr;
+            composed_ = false;
         }
     }
+    void observe_lighting(const void* depth) {
+        if (!claimed_ && depth_ && depth == depth_) lighting_ = true;
+    }
     void observe_composition(const void* color, const void* depth) {
-        if (!claimed_ && depth_ && depth == depth_) color_ = color;
+        if (!claimed_ && lighting_ && depth == depth_ && color_ != color) {
+            color_ = color;
+            composed_ = false;
+        }
     }
     bool has_depth() const { return depth_ && !claimed_; }
-    bool has_composition() const { return has_depth() && color_; }
+    bool matches_depth(const void* depth) const { return has_depth() && depth_ == depth; }
+    bool matches_composition(const void* color, const void* depth) const {
+        return matches_depth(depth) && color_ && color == color_;
+    }
+    bool observe_composition_draw(const void* color, const void* depth, bool fullscreen) {
+        if (!composed_ && fullscreen && matches_composition(color, depth)) {
+            composed_ = true;
+            return true;
+        }
+        return false;
+    }
     bool claim(const void* color, const void* depth, bool world_viewport) {
-        if (!has_composition() || !world_viewport || color != color_ || depth != depth_) return false;
+        if (!composed_ || !world_viewport || !matches_composition(color, depth)) return false;
         claimed_ = true;
         return true;
     }
+    bool claimed() const { return claimed_; }
     void reset() { *this = {}; }
 private:
     const void* depth_ = nullptr;
     const void* color_ = nullptr;
+    bool lighting_ = false;
+    bool composed_ = false;
     bool claimed_ = false;
 };
 

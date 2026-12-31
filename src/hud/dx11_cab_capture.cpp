@@ -24,18 +24,7 @@ constexpr unsigned char taa_sharp_ps[]{0x8e,0x6d,0x67,0x8a,0x7f,0x85,0x2a,0xc7,0
 constexpr unsigned char taa_soft_ps[]{0xe9,0x53,0x6b,0x35,0xe5,0x8b,0xaa,0x00,0x0b,0x70,0x3f,0x1d,0x85,0x77,0xee,0x0a};
 constexpr GUID shader_kind_key{0x3dbd04b3, 0x1766, 0x4e79, {0x99,0xd3,0x1a,0x23,0x71,0x47,0x61,0x51}};
 
-enum class ShaderKind : unsigned char { other, cab_pixel, taa_pixel, main_depth, composition, forward };
-
-// DXBC checksums from all three taa_diagnosis captures (sharp, soft, off).
-constexpr unsigned char world_ps[][16]{
-    {0x28,0xbe,0x22,0x6d,0x4b,0xb5,0x11,0x3a,0xde,0x22,0x28,0xb0,0x69,0x24,0xc3,0xe8},
-    {0x47,0xb0,0x5e,0x6c,0xc7,0x8d,0xda,0x15,0xc8,0x3b,0xea,0x70,0x04,0x31,0x1d,0x89},
-    {0x88,0x84,0x12,0xe2,0x1e,0xba,0xe9,0x26,0xab,0xf2,0xd5,0xdf,0x0d,0x96,0x03,0xd2},
-    {0xe5,0x16,0x5e,0xfd,0x8f,0x37,0xaa,0x53,0x2b,0x33,0x0f,0xf9,0xd5,0xb8,0xf0,0x42},
-    {0xd6,0xe9,0x2c,0xf8,0x07,0x99,0xe6,0x42,0xb3,0xeb,0x77,0x2b,0x79,0xf8,0x2f,0x3f},
-};
-constexpr ShaderKind world_kinds[]{ShaderKind::main_depth, ShaderKind::composition,
-    ShaderKind::forward, ShaderKind::forward, ShaderKind::forward};
+enum class ShaderKind : unsigned char { other, cab_pixel, taa_pixel };
 
 bool matches(const void* code, SIZE_T size, const unsigned char (&checksum)[16]) {
     return code && size >= 20 && std::memcmp(code, "DXBC", 4) == 0 &&
@@ -319,9 +308,15 @@ std::mutex gpu_mutex;
 GpuResources gpu;
 WorldPassGate world_gate;
 std::atomic<WorldPassCallback> world_callback{nullptr};
-std::atomic<ID3D11PixelShader*> world_shaders[std::size(world_ps)]{};
 thread_local bool injecting_world = false;
-std::atomic<std::uint64_t> world_depth_passes{}, world_compositions{}, world_draws{};
+std::atomic<std::uint64_t> world_depth_passes{}, world_lighting_passes{}, world_compositions{}, world_draws{};
+std::atomic<UINT> backbuffer_width{0}, backbuffer_height{0};
+thread_local ID3D11DeviceContext* world_context = nullptr;
+thread_local ID3D11RenderTargetView* active_color = nullptr;
+thread_local ID3D11Resource* active_depth = nullptr;
+thread_local bool active_composition = false;
+thread_local D3D11_VIEWPORT active_viewport{};
+thread_local ID3D11DeviceContext* viewport_context = nullptr;
 
 std::atomic<std::uint32_t> target_config_rev{0};
 std::atomic<bool> cab_dispatched{false};
@@ -336,6 +331,12 @@ using DrawIndexed = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, I
 using Draw = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT);
 using DrawIndexedInstanced = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, INT, UINT);
 using DrawInstanced = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, UINT);
+using OMSetRenderTargets = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
+using OMSetRenderTargetsAndUAVs = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, ID3D11DepthStencilView*, UINT, UINT, ID3D11UnorderedAccessView* const*, const UINT*);
+using RSSetViewports = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, const D3D11_VIEWPORT*);
+OMSetRenderTargets original_om_set_rt = nullptr;
+OMSetRenderTargetsAndUAVs original_om_set_rt_uav = nullptr;
+RSSetViewports original_set_viewports = nullptr;
 CreatePixelShader original_create_ps = nullptr;
 SetPixelShader original_set_ps = nullptr;
 DrawIndexed original_draw_indexed = nullptr;
@@ -391,12 +392,6 @@ HRESULT STDMETHODCALLTYPE create_ps(ID3D11Device* device, const void* code, SIZE
         kind = ShaderKind::taa_pixel;
         slot = matches(code, size, taa_sharp_ps) ? &taa_ps_shader_0 : &taa_ps_shader_1;
         taa_ps_creates.fetch_add(1, std::memory_order_relaxed);
-    } else {
-        for (std::size_t i = 0; i < std::size(world_ps); ++i) {
-            if (matches(code, size, world_ps[i])) {
-                kind = world_kinds[i]; slot = &world_shaders[i]; break;
-            }
-        }
     }
     std::lock_guard lock(shader_mutex);
     auto clear_stale = [ptr, slot](auto& entry) {
@@ -404,7 +399,6 @@ HRESULT STDMETHODCALLTYPE create_ps(ID3D11Device* device, const void* code, SIZE
             entry.store(nullptr, std::memory_order_relaxed);
     };
     clear_stale(cab_ps_shader); clear_stale(taa_ps_shader_0); clear_stale(taa_ps_shader_1);
-    for (auto& entry : world_shaders) clear_stale(entry);
     if (slot) {
         auto* existing = slot->load(std::memory_order_relaxed);
         if (!existing || existing == ptr) slot->store(ptr, std::memory_order_relaxed);
@@ -425,13 +419,8 @@ void STDMETHODCALLTYPE set_ps(ID3D11DeviceContext* context, ID3D11PixelShader* s
             if (shader == cab_ps_shader.load(std::memory_order_relaxed)) pixel_kind = ShaderKind::cab_pixel;
             else if (shader == taa_ps_shader_0.load(std::memory_order_relaxed) ||
                      shader == taa_ps_shader_1.load(std::memory_order_relaxed)) pixel_kind = ShaderKind::taa_pixel;
-            else {
-                for (std::size_t i = 0; i < std::size(world_shaders); ++i) {
-                    if (shader == world_shaders[i].load(std::memory_order_relaxed)) { pixel_kind = world_kinds[i]; break; }
-                }
-                if (pixel_kind == ShaderKind::other && shader_overflow.load(std::memory_order_relaxed))
-                    pixel_kind = shader_kind_private(shader);
-            }
+            else if (shader_overflow.load(std::memory_order_relaxed))
+                pixel_kind = shader_kind_private(shader);
         }
     }
     original_set_ps(context, shader, instances, count);
@@ -514,64 +503,116 @@ void capture_draw(ID3D11DeviceContext* context) {
     }
 }
 
-void observe_world_pass(ID3D11DeviceContext* context) {
-    const auto callback = world_callback.load(std::memory_order_relaxed);
-    if (!callback || context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
-    if (pixel_kind == ShaderKind::composition && !world_gate.has_depth()) return;
-    if (pixel_kind == ShaderKind::forward && !world_gate.has_composition()) return;
+DXGI_FORMAT render_target_format(ID3D11RenderTargetView* rtv) {
+    if (!rtv) return DXGI_FORMAT_UNKNOWN;
+    D3D11_RENDER_TARGET_VIEW_DESC desc{};
+    rtv->GetDesc(&desc);
+    return desc.Format;
+}
 
-    D3D11_VIEWPORT viewport{};
-    UINT count = 1;
-    context->RSGetViewports(&count, &viewport);
-    if (count != 1 || viewport.Width <= viewport.Height) return;
-    const bool world_viewport = viewport.MinDepth > 0.0f && viewport.MinDepth < 0.1f &&
-                                viewport.MaxDepth > 0.8f && viewport.MaxDepth < 0.95f;
-    if (pixel_kind == ShaderKind::forward && !world_viewport) return;
+bool main_view_depth(ID3D11Resource* resource) {
+    ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(resource->QueryInterface(IID_PPV_ARGS(&texture)))) return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    const UINT w = backbuffer_width.load(std::memory_order_relaxed);
+    const UINT h = backbuffer_height.load(std::memory_order_relaxed);
+    if (!w || !h || desc.Width <= desc.Height) return false;
+    const auto lhs = static_cast<std::uint64_t>(desc.Width) * h;
+    const auto rhs = static_cast<std::uint64_t>(desc.Height) * w;
+    const auto difference = lhs > rhs ? lhs - rhs : rhs - lhs;
+    return difference <= lhs / 50; // Allow render-resolution rounding.
+}
 
-    ComPtr<ID3D11RenderTargetView> color;
-    ComPtr<ID3D11DepthStencilView> depth;
-    context->OMGetRenderTargets(1, &color, &depth);
-    if (!color || !depth) return;
-    // Capture: AO and lighting use different DSV objects of the same depth texture.
-    ComPtr<ID3D11Resource> depth_resource;
-    depth->GetResource(&depth_resource);
-    if (!depth_resource) return;
-    if (pixel_kind == ShaderKind::main_depth) {
-        D3D11_RENDER_TARGET_VIEW_DESC rtv{};
-        D3D11_DEPTH_STENCIL_VIEW_DESC dsv{};
-        color->GetDesc(&rtv); depth->GetDesc(&dsv);
-        if (rtv.Format == DXGI_FORMAT_R16_FLOAT && dsv.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT) {
-            world_gate.observe_depth(depth_resource.Get());
+// Shader objects for full-screen passes can predate the plugin's creation hook.
+// Identify the captured attachment topology at OM binding changes instead.
+void observe_world_targets(ID3D11DeviceContext* context, UINT count,
+        ID3D11RenderTargetView* const* rtvs, ID3D11DepthStencilView* dsv) {
+    if (injecting_world || world_gate.claimed() || !world_callback.load(std::memory_order_relaxed) ||
+        context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+    world_context = context;
+    active_color = nullptr;
+    active_depth = nullptr;
+    active_composition = false;
+    if (!dsv || !rtvs || (count != 4 && count != 2 && count != 1)) return;
+    if (count != 4 && !world_gate.has_depth()) return;
+    if (render_target_format(rtvs[0]) != DXGI_FORMAT_R16G16B16A16_FLOAT) return;
+
+    ComPtr<ID3D11Resource> depth;
+    dsv->GetResource(&depth);
+    if (!depth) return;
+    if (count == 4) {
+        if (render_target_format(rtvs[1]) != DXGI_FORMAT_R16G16B16A16_FLOAT ||
+            render_target_format(rtvs[2]) != DXGI_FORMAT_R16G16B16A16_FLOAT ||
+            render_target_format(rtvs[3]) != DXGI_FORMAT_R16G16B16A16_UINT) return;
+        D3D11_DEPTH_STENCIL_VIEW_DESC desc{};
+        dsv->GetDesc(&desc);
+        if (desc.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT && main_view_depth(depth.Get())) {
+            world_gate.observe_depth(depth.Get());
             world_depth_passes.fetch_add(1, std::memory_order_relaxed);
         }
-    } else if (pixel_kind == ShaderKind::composition) {
-        D3D11_RENDER_TARGET_VIEW_DESC rtv{};
-        color->GetDesc(&rtv);
-        if (rtv.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
-            world_gate.observe_composition(color.Get(), depth_resource.Get());
-            world_compositions.fetch_add(1, std::memory_order_relaxed);
+    } else if (world_gate.matches_depth(depth.Get())) {
+        if (count == 2 && render_target_format(rtvs[1]) == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+            world_gate.observe_lighting(depth.Get());
+            world_lighting_passes.fetch_add(1, std::memory_order_relaxed);
+        } else if (count == 1) {
+            world_gate.observe_composition(rtvs[0], depth.Get());
+            active_color = rtvs[0];
+            active_depth = depth.Get();
+            active_composition = world_gate.matches_composition(active_color, active_depth);
         }
-    } else if (pixel_kind == ShaderKind::forward) {
-        // All three captured forward PS signatures pair with VS b0 rows 0..7.
-        // The shader can have been created before the telemetry plugin loaded.
-        ComPtr<ID3D11Buffer> native_cb;
-        context->VSGetConstantBuffers(0, 1, &native_cb);
-        if (!native_cb) return;
-        if (!world_gate.claim(color.Get(), depth_resource.Get(), world_viewport)) return;
-        injecting_world = true;
-        if (callback(context)) world_draws.fetch_add(1, std::memory_order_relaxed);
-        injecting_world = false;
     }
 }
 
+void STDMETHODCALLTYPE om_set_render_targets(ID3D11DeviceContext* context, UINT count,
+        ID3D11RenderTargetView* const* rtvs, ID3D11DepthStencilView* dsv) {
+    original_om_set_rt(context, count, rtvs, dsv);
+    observe_world_targets(context, count, rtvs, dsv);
+}
+void STDMETHODCALLTYPE om_set_render_targets_and_uavs(ID3D11DeviceContext* context, UINT count,
+        ID3D11RenderTargetView* const* rtvs, ID3D11DepthStencilView* dsv, UINT start, UINT uav_count,
+        ID3D11UnorderedAccessView* const* uavs, const UINT* initial_counts) {
+    original_om_set_rt_uav(context, count, rtvs, dsv, start, uav_count, uavs, initial_counts);
+    if (count != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) observe_world_targets(context, count, rtvs, dsv);
+}
+void STDMETHODCALLTYPE set_viewports(ID3D11DeviceContext* context, UINT count, const D3D11_VIEWPORT* viewports) {
+    if (!injecting_world) {
+        viewport_context = context;
+        active_viewport = count == 1 ? viewports[0] : D3D11_VIEWPORT{};
+    }
+    original_set_viewports(context, count, viewports);
+}
+
+void observe_world_draw(ID3D11DeviceContext* context) {
+    if (!active_composition || world_context != context || viewport_context != context || world_gate.claimed()) return;
+    if (active_viewport.Width <= active_viewport.Height) return;
+    const bool fullscreen = active_viewport.MinDepth == 0.0f && active_viewport.MaxDepth == 1.0f;
+    if (world_gate.observe_composition_draw(active_color, active_depth, fullscreen)) {
+        world_compositions.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const bool world_viewport = active_viewport.MinDepth > 0.0f && active_viewport.MinDepth < 0.1f &&
+                                active_viewport.MaxDepth > 0.8f && active_viewport.MaxDepth < 0.95f;
+    if (!world_viewport) return;
+    // The first world-forward draw in the supplied October and December
+    // captures uses model-to-view and model-to-clip in the native VS b0.
+    ComPtr<ID3D11Buffer> native_cb;
+    context->VSGetConstantBuffers(0, 1, &native_cb);
+    if (!native_cb) return;
+    if (!world_gate.claim(active_color, active_depth, world_viewport)) return;
+    const auto callback = world_callback.load(std::memory_order_relaxed);
+    if (!callback) return;
+    injecting_world = true;
+    if (callback(context)) world_draws.fetch_add(1, std::memory_order_relaxed);
+    injecting_world = false;
+}
+
 void before_draw(ID3D11DeviceContext* context) {
-    if (injecting_world || pixel_context != context || pixel_kind == ShaderKind::other) return;
-    if (pixel_kind == ShaderKind::cab_pixel ||
-        (pixel_kind == ShaderKind::taa_pixel && need_taa.load(std::memory_order_relaxed))) {
+    if (injecting_world) return;
+    if (active_composition) observe_world_draw(context);
+    if (pixel_context == context && (pixel_kind == ShaderKind::cab_pixel ||
+        (pixel_kind == ShaderKind::taa_pixel && need_taa.load(std::memory_order_relaxed)))) {
         capture_draw(context);
-    } else if (pixel_kind == ShaderKind::main_depth || pixel_kind == ShaderKind::composition ||
-               pixel_kind == ShaderKind::forward) {
-        observe_world_pass(context);
     }
 }
 
@@ -615,6 +656,9 @@ bool Dx11CabCapture::install() {
         !add_hook(context.Get(), 13, draw, original_draw) ||
         !add_hook(context.Get(), 20, draw_indexed_instanced, original_draw_indexed_instanced) ||
         !add_hook(context.Get(), 21, draw_instanced, original_draw_instanced) ||
+        !add_hook(context.Get(), 33, om_set_render_targets, original_om_set_rt) ||
+        !add_hook(context.Get(), 34, om_set_render_targets_and_uavs, original_om_set_rt_uav) ||
+        !add_hook(context.Get(), 44, set_viewports, original_set_viewports) ||
         MH_ApplyQueued() != MH_OK) {
         shutdown();
         return false;
@@ -636,7 +680,6 @@ void Dx11CabCapture::shutdown() {
         cab_ps_shader.store(nullptr, std::memory_order_relaxed);
         taa_ps_shader_0.store(nullptr, std::memory_order_relaxed);
         taa_ps_shader_1.store(nullptr, std::memory_order_relaxed);
-        for (auto& entry : world_shaders) entry.store(nullptr, std::memory_order_relaxed);
         shader_overflow.store(false, std::memory_order_relaxed);
     }
     cab_dispatched.store(false, std::memory_order_relaxed);
@@ -644,6 +687,7 @@ void Dx11CabCapture::shutdown() {
     pixel_context = nullptr;
     pixel_kind = ShaderKind::other;
     world_callback.store(nullptr, std::memory_order_relaxed);
+    active_composition = false;
 }
 
 void Dx11CabCapture::set_config_revision(std::uint32_t revision) {
@@ -652,6 +696,11 @@ void Dx11CabCapture::set_config_revision(std::uint32_t revision) {
 
 void Dx11CabCapture::set_world_pass_callback(WorldPassCallback callback) {
     world_callback.store(callback, std::memory_order_relaxed);
+}
+
+void Dx11CabCapture::set_backbuffer_size(UINT width, UINT height) {
+    backbuffer_width.store(width, std::memory_order_relaxed);
+    backbuffer_height.store(height, std::memory_order_relaxed);
 }
 
 bool Dx11CabCapture::has_cab_this_frame() const {
@@ -666,6 +715,7 @@ ID3D11ShaderResourceView* Dx11CabCapture::state_srv() const {
 void Dx11CabCapture::end_frame(ID3D11DeviceContext* context) {
     std::lock_guard lock(gpu_mutex);
     world_gate.reset();
+    active_composition = false;
     cab_dispatched.store(false, std::memory_order_relaxed);
     need_taa.store(true, std::memory_order_relaxed);
     if (!gpu.ready) return;
@@ -722,7 +772,8 @@ std::string Dx11CabCapture::diagnostics() const {
         << " dispatches(cab,taa)="
         << cab_dispatches.load(std::memory_order_relaxed) << ','
         << taa_dispatches.load(std::memory_order_relaxed)
-        << " world(depth,compose,draw)=" << world_depth_passes.load(std::memory_order_relaxed)
+        << " world(gbuffer,lighting,compose,draw)=" << world_depth_passes.load(std::memory_order_relaxed)
+        << ',' << world_lighting_passes.load(std::memory_order_relaxed)
         << ',' << world_compositions.load(std::memory_order_relaxed)
         << ',' << world_draws.load(std::memory_order_relaxed);
     return out.str();

@@ -294,7 +294,12 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
     ID3D11ShaderResourceView* gpu_cab_srv = has_gpu_cab ? g_native_cab.state_srv() : nullptr;
     const auto* previous_pending = g_pending_draw;
     g_pending_draw = nullptr;
-    IDXGISwapChain* active_swap_chain = nullptr;
+    IDXGISwapChain* active_swap_chain = extract_swapchain(sc_host);
+    if (active_swap_chain) {
+        DXGI_SWAP_CHAIN_DESC desc{};
+        if (SUCCEEDED(active_swap_chain->GetDesc(&desc)))
+            g_native_cab.set_backbuffer_size(desc.BufferDesc.Width, desc.BufferDesc.Height);
+    }
     if (!g_shutting_down.load(std::memory_order_acquire)) {
         const bool hud_enabled = g_enabled.load(std::memory_order_acquire);
         TelemetrySnapshot telemetry;
@@ -317,8 +322,7 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
             if (g_present_camera_reader.read(fresh_cam)) {
                 camera = fresh_cam;
             }
-            IDXGISwapChain* swap_chain = extract_swapchain(sc_host);
-            active_swap_chain = swap_chain;
+            IDXGISwapChain* swap_chain = active_swap_chain;
             if (swap_chain) {
                 pending.swap_chain = swap_chain;
                 pending.telemetry = telemetry;
