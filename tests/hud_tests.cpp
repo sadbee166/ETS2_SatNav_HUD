@@ -2,6 +2,7 @@
 #include "hud/hud_model.hpp"
 #include "hud/minimap.hpp"
 #include "hud/windscreen_math.hpp"
+#include "hud/cab_frame_capture.hpp"
 
 #include <cmath>
 #include <filesystem>
@@ -288,6 +289,48 @@ void test_windscreen_uses_telemetry_truck_origin() {
     }
 }
 
+void test_cab_frame_capture() {
+    hud::CabFrameCapture capture;
+    std::array<float, 32> matrices{};
+    for (unsigned i = 0; i < 4; ++i) matrices[i * 5] = 1.0f;
+    matrices[16] = 0.65f;
+    matrices[21] = 1.15f;
+    matrices[18] = -0.002f;
+    matrices[22] = -0.004f;
+    matrices[30] = -1.0f;
+    std::array<float, 13> material{};
+    capture.observe_cab(matrices, material);
+    CHECK(!capture.take());
+    material[12] = 1.0f;
+    auto unrelated = matrices;
+    unrelated[30] = 0.0f;
+    capture.observe_cab(unrelated, material);
+    CHECK(!capture.has_cab());
+    capture.observe_cab(matrices, material);
+    capture.observe_taa(0.001f, -0.002f);
+    const auto native_taa = capture.take();
+    CHECK(native_taa.has_value());
+    if (native_taa) {
+        CHECK(near(native_taa->model_to_clip[2], 0.0f, 1e-6f));
+        CHECK(near(native_taa->model_to_clip[6], 0.0f, 1e-6f));
+    }
+    CHECK(!capture.take());
+    capture.observe_cab(matrices, material);
+    auto native_no_taa = capture.take();
+    CHECK(native_no_taa.has_value());
+    if (native_no_taa) {
+        CHECK(native_no_taa->model_to_clip[2] == matrices[18]);
+        CHECK(native_no_taa->model_to_clip[6] == matrices[22]);
+        // The native TAA shader may already exist when the HUD loads. Recover
+        // the projection center from the camera rather than retaining jitter.
+        native_no_taa->match_projection_center(0.01f, -0.03f);
+        CHECK(near(native_no_taa->model_to_clip[2], 0.01f, 1e-6f));
+        CHECK(near(native_no_taa->model_to_clip[6], -0.03f, 1e-6f));
+        CHECK(near(native_no_taa->model_to_clip[0], 0.65f, 1e-6f));
+        CHECK(near(native_no_taa->model_to_clip[5], 1.15f, 1e-6f));
+    }
+}
+
 void test_windscreen_cab_projection() {
     // Captured ETS2 cab model->view and unjittered model->clip matrices from fg_cab_vertex_constants.bin.
     const float cab_view[16] = {
@@ -454,7 +497,9 @@ void test_hud_config_parse_and_roundtrip() {
 
     const auto line = hud::parse_hud_config("[driving_line]\nlead_distance_m=320\nlane_change_distance_m=75\narrow_length_m=1.35\narrow_interval_m=2.0\n"
                                             "audio_reactive=0\naudio_sensitivity=1.5\naudio_wave_speed_mps=70\n"
-                                            "audio_bass_cutoff_hz=85\naudio_intensity=0.6\naudio_pulse_duration_s=0.5\n");
+                                            "audio_bass_cutoff_hz=85\naudio_intensity=0.6\naudio_pulse_length_m=9.5\n"
+                                            "audio_falloff_distance_m=180\naudio_cooldown_s=0.18\n"
+                                            "audio_glow_intensity=0\naudio_lift_intensity=2.5\naudio_thread_intensity=0.5\n");
     const auto saved = hud::format_hud_config(line);
     CHECK(saved.find("lead_distance_m = 320") != std::string::npos);
     CHECK(saved.find("lane_change_distance_m = 75") != std::string::npos);
@@ -471,52 +516,98 @@ void test_hud_config_parse_and_roundtrip() {
     CHECK(near(saved_line.driving_line.audio_wave_speed_mps, 70.0f));
     CHECK(near(line.driving_line.audio_bass_cutoff_hz, 85.0f));
     CHECK(near(line.driving_line.audio_intensity, 0.6f));
-    CHECK(near(line.driving_line.audio_pulse_duration_s, 0.5f));
+    CHECK(near(line.driving_line.audio_pulse_length_m, 9.5f));
+    CHECK(near(line.driving_line.audio_falloff_distance_m, 180.0f));
+    CHECK(near(line.driving_line.audio_cooldown_s, 0.18f));
     CHECK(near(saved_line.driving_line.audio_bass_cutoff_hz, 85.0f));
     CHECK(near(saved_line.driving_line.audio_intensity, 0.6f));
-    CHECK(near(saved_line.driving_line.audio_pulse_duration_s, 0.5f));
+    CHECK(near(line.driving_line.audio_glow_intensity, 0.0f));
+    CHECK(near(line.driving_line.audio_lift_intensity, 2.5f));
+    CHECK(near(line.driving_line.audio_thread_intensity, 0.5f));
+    CHECK(near(saved_line.driving_line.audio_glow_intensity, 0.0f));
+    CHECK(near(saved_line.driving_line.audio_lift_intensity, 2.5f));
+    CHECK(near(saved_line.driving_line.audio_thread_intensity, 0.5f));
+    CHECK(near(saved_line.driving_line.audio_pulse_length_m, 9.5f));
+    CHECK(near(saved_line.driving_line.audio_falloff_distance_m, 180.0f));
+    CHECK(near(saved_line.driving_line.audio_cooldown_s, 0.18f));
+    std::string legacy_audio_report;
+    const auto legacy_audio = hud::parse_hud_config("[driving_line]\naudio_pulse_duration_s=0.35\naudio_falloff_distance_m=0\n",
+                                                    &legacy_audio_report);
+    CHECK(legacy_audio_report.empty());
+    CHECK(near(legacy_audio.driving_line.audio_glow_intensity, 1.0f));
+    CHECK(near(legacy_audio.driving_line.audio_lift_intensity, 1.0f));
+    CHECK(near(legacy_audio.driving_line.audio_thread_intensity, 1.0f));
+    CHECK(near(legacy_audio.driving_line.audio_falloff_distance_m, 0.0f));
 
     const auto fatigue = hud::parse_hud_config("[driving_line]\n"
-        "anti_fatigue=0\nnear_cutout=0\nnear_cutout_m=18\nspacing_speed_mps=15\n"
-        "cruise_cadence=0\ncadence_draw=4\ncadence_skip=3\nmonotony_pulse=0\n"
-        "cruise_speed_mps=20\nmonotony_trigger_s=60\npulse_speed_mps=90\npulse_period_s=3\n"
+        "anti_fatigue=0\ncruise_speed_mps=20\n"
         "lane_drift_alert=0\ndrift_threshold_m=0.9\ndrift_clear_m=0.5\n"
-        "drift_debounce_s=0.6\ndrift_glow_distance_m=40\ndrift_glow_period_s=1.4\n");
+        "drift_debounce_s=0.6\ndrift_glow_distance_m=40\ndrift_glow_period_s=1.4\n"
+        "[cruise_transform]\n"
+        "enabled=0\nmode=condense\ncruise_speed_mps=19.5\nenter_delay_s=3.5\n"
+        "steering_threshold=0.25\ninterrupt_lookahead_m=180\nwave_speed_mps=95\n"
+        "transition_s=0.55\nsplit_offset_m=1.60\nwing_roll_deg=18.0\n"
+        "condense_stride=8\ncondense_lift_m=0.12\ncenter_thread=0\n");
     const auto fatigue_formatted = hud::format_hud_config(fatigue);
     const auto fatigue_saved = hud::parse_hud_config(fatigue_formatted);
     const auto shared = fatigue_formatted.find("master and shared speed settings");
-    const auto cutout = fatigue_formatted.find("near-hood cutout\n");
-    const auto cadence = fatigue_formatted.find("rhythmic cruise cadence\n");
-    const auto pulse = fatigue_formatted.find("monotony runway pulse\n");
     const auto drift = fatigue_formatted.find("lane-drift alert\n");
-    CHECK(shared < cutout && cutout < cadence && cadence < pulse && pulse < drift);
-    CHECK(fatigue_formatted.find("spacing_speed_mps =") < cutout);
-    CHECK(fatigue_formatted.find("near_cutout_m =") > cutout && fatigue_formatted.find("near_cutout_m =") < cadence);
-    CHECK(fatigue_formatted.find("cadence_skip =") > cadence && fatigue_formatted.find("cadence_skip =") < pulse);
-    CHECK(fatigue_formatted.find("monotony_trigger_s =") > pulse && fatigue_formatted.find("pulse_period_s =") < drift);
+    const auto ct_section = fatigue_formatted.find("[cruise_transform]\n");
+    CHECK(shared < drift && drift < ct_section);
     CHECK(fatigue_formatted.find("drift_glow_period_s =") > drift);
     CHECK(fatigue_formatted.find("drift_flash_hz =") == std::string::npos);
+    CHECK(fatigue_formatted.find("near_cutout =") == std::string::npos);
+    CHECK(fatigue_formatted.find("cruise_cadence =") == std::string::npos);
+    CHECK(fatigue_formatted.find("monotony_pulse =") == std::string::npos);
     const auto& anti = fatigue_saved.driving_line.anti_fatigue;
-    CHECK(!anti.enabled && !anti.near_cutout && !anti.cruise_cadence && !anti.monotony_pulse && !anti.lane_drift_alert);
-    CHECK(near(anti.near_cutout_m, 18.0f) && near(anti.spacing_speed_mps, 15.0f));
-    CHECK(anti.cadence_draw == 4 && anti.cadence_skip == 3);
-    CHECK(near(anti.cruise_speed_mps, 20.0f) && near(anti.monotony_trigger_s, 60.0f));
-    CHECK(near(anti.pulse_speed_mps, 90.0f) && near(anti.pulse_period_s, 3.0f));
+    CHECK(!anti.enabled && !anti.lane_drift_alert);
+    CHECK(near(anti.cruise_speed_mps, 20.0f));
     CHECK(near(anti.drift_threshold_m, 0.9f) && near(anti.drift_clear_m, 0.5f));
     CHECK(near(anti.drift_debounce_s, 0.6f) && near(anti.drift_glow_distance_m, 40.0f) && near(anti.drift_glow_period_s, 1.4f));
-    std::string old_drift_report;
-    const auto old_drift = hud::parse_hud_config("[driving_line]\ndrift_flash_distance_m=42\ndrift_flash_hz=6\n", &old_drift_report);
-    CHECK(old_drift_report.empty());
+    const auto& ct = anti.cruise_transform;
+    CHECK(!ct.enabled && ct.mode == satnav::CruiseTransformMode::condense);
+    CHECK(near(ct.cruise_speed_mps, 19.5f) && near(ct.enter_delay_s, 3.5f));
+    CHECK(near(ct.steering_threshold, 0.25f) && near(ct.interrupt_lookahead_m, 180.0f));
+    CHECK(near(ct.wave_speed_mps, 95.0f) && near(ct.transition_s, 0.55f));
+    CHECK(near(ct.split_offset_m, 1.60f) && near(ct.wing_roll_deg, 18.0f));
+    CHECK(ct.condense_stride == 8 && near(ct.condense_lift_m, 0.12f) && !ct.center_thread);
+
+    // Mode parsing for unzip & split_wing, plus clamping and invalid value handling.
+    std::string ct_mode_report;
+    const auto ct_unzip = hud::parse_hud_config("[cruise_transform]\nmode=unzip\ncondense_stride=1\nwing_roll_deg=90\n",
+                                                &ct_mode_report);
+    CHECK(ct_mode_report.empty());
+    CHECK(ct_unzip.driving_line.anti_fatigue.cruise_transform.mode == satnav::CruiseTransformMode::unzip);
+    CHECK(ct_unzip.driving_line.anti_fatigue.cruise_transform.condense_stride == 2);
+    CHECK(near(ct_unzip.driving_line.anti_fatigue.cruise_transform.wing_roll_deg, 60.0f));
+    const auto ct_high = hud::parse_hud_config("[cruise_transform]\ncondense_stride=99\nsplit_offset_m=-2\n");
+    CHECK(ct_high.driving_line.anti_fatigue.cruise_transform.condense_stride == 30);
+    CHECK(near(ct_high.driving_line.anti_fatigue.cruise_transform.split_offset_m, 0.0f));
+    std::string bad_ct_report;
+    const auto bad_ct = hud::parse_hud_config("[cruise_transform]\nmode=bogus\ncondense_stride=abc\n", &bad_ct_report);
+    CHECK(bad_ct_report.find("cruise_transform.mode") != std::string::npos);
+    CHECK(bad_ct_report.find("cruise_transform.condense_stride") != std::string::npos);
+    CHECK(bad_ct.driving_line.anti_fatigue.cruise_transform.mode == satnav::CruiseTransformMode::split_wing);
+    CHECK(bad_ct.driving_line.anti_fatigue.cruise_transform.condense_stride == 6);
+
+    // Retired keys from older INIs are silently skipped without parse warnings.
+    std::string legacy_fatigue_report;
+    const auto old_drift = hud::parse_hud_config(
+        "[driving_line]\ndrift_flash_distance_m=42\ndrift_flash_hz=6\n"
+        "near_cutout=1\nnear_cutout_m=12\nspacing_speed_mps=14\n"
+        "cruise_cadence=1\ncadence_draw=3\ncadence_skip=2\n"
+        "monotony_pulse=1\nmonotony_trigger_s=30\npulse_speed_mps=110\npulse_period_s=2\n",
+        &legacy_fatigue_report);
+    CHECK(legacy_fatigue_report.empty());
     CHECK(near(old_drift.driving_line.anti_fatigue.drift_glow_distance_m, 42.0f));
     CHECK(near(old_drift.driving_line.anti_fatigue.drift_glow_period_s, 1.0f));
     std::string invalid_fatigue_report;
-    const auto invalid_fatigue = hud::parse_hud_config("[driving_line]\npulse_period_s=0\ncadence_draw=0\n", &invalid_fatigue_report);
+    const auto invalid_fatigue = hud::parse_hud_config("[driving_line]\ndrift_glow_period_s=0\n", &invalid_fatigue_report);
     CHECK(!invalid_fatigue_report.empty());
-    CHECK(near(invalid_fatigue.driving_line.anti_fatigue.pulse_period_s, 2.0f));
-    CHECK(invalid_fatigue.driving_line.anti_fatigue.cadence_draw == 3);
+    CHECK(near(invalid_fatigue.driving_line.anti_fatigue.drift_glow_period_s, 1.0f));
 
     const auto old_audio = hud::parse_hud_config("[driving_line]\naudio_wave_speed_mps=140\n");
-    CHECK(near(old_audio.driving_line.audio_wave_speed_mps, 32.0f));
+    CHECK(near(old_audio.driving_line.audio_wave_speed_mps, 45.0f));
     const auto custom_audio = hud::parse_hud_config("[driving_line]\naudio_wave_speed_mps=55\n");
     CHECK(near(custom_audio.driving_line.audio_wave_speed_mps, 55.0f));
     const auto new_audio = hud::parse_hud_config("[driving_line]\naudio_wave_speed_mps=140\naudio_intensity=1\n");
@@ -759,6 +850,7 @@ int main() {
     test_windscreen_quad_projection_and_lhd_rhd();
     test_decode_camera_props();
     test_windscreen_uses_telemetry_truck_origin();
+    test_cab_frame_capture();
     test_windscreen_cab_projection();
     test_hud_config_parse_and_roundtrip();
     test_hud_config_projection_scaling_and_offset();

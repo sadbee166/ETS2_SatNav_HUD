@@ -74,7 +74,7 @@ The geometry check looks for a 1.5–14 m sideways displacement over at most 35 
 
 ### Audio-reactive trace
 
-With `audio_reactive = 1` in `[driving_line]`, bass beats from external shared-mode Windows audio trigger traveling light and lift pulses. ETS2's own audio is excluded. Adjust sensitivity, bass cutoff, intensity, wave speed, pulse length and distance falloff in the same section.
+With `audio_reactive = 1` in `[driving_line]`, bass beats from external shared-mode Windows audio trigger traveling light and lift pulses. ETS2's own audio is excluded. Adjust sensitivity, bass cutoff, master intensity (`audio_intensity`), wave speed, pulse length and distance falloff in the same section. Set `audio_glow_intensity`, `audio_lift_intensity` and `audio_thread_intensity` to independently control arrow glow, vertical lift and center-thread shimmer. Each accepts a non-negative multiplier (0 disables the reaction, 1 is the default, and higher values amplify it).
 
 ### Anti-fatigue and cruise transformations
 

@@ -29,6 +29,7 @@ SOFTWARE.
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -46,108 +47,38 @@ namespace
 // The longest trace is 400 m at a minimum placement interval of 0.50 m.
 // Instances are created on first use, so unused slots cost a pointer.
 constexpr std::size_t pool_size = 800;
-// Each length preset contains the twelve arrow variants and the amber
-// drift-glow opacity variants.
+// Each length preset contains the twelve arrow variants across three shapes
+// (full, left_wing, right_wing), amber drift-glow levels, and center-thread levels.
 constexpr std::size_t arrow_variants = 12;
-constexpr std::size_t models_per_length = arrow_variants + drift_glow_levels;
-constexpr std::array<const char *, 4 * models_per_length> model_paths{
-    "/model/rto_guides/line_red_1.pmd",
-    "/model/rto_guides/line_red_g1_1.pmd",
-    "/model/rto_guides/line_red_g2_1.pmd",
-    "/model/rto_guides/line_yellow_1.pmd",
-    "/model/rto_guides/line_yellow_g1_1.pmd",
-    "/model/rto_guides/line_yellow_g2_1.pmd",
-    "/model/rto_guides/line_green_1.pmd",
-    "/model/rto_guides/line_green_g1_1.pmd",
-    "/model/rto_guides/line_green_g2_1.pmd",
-    "/model/rto_guides/line_blue_1.pmd",
-    "/model/rto_guides/line_blue_g1_1.pmd",
-    "/model/rto_guides/line_blue_g2_1.pmd",
-    "/model/rto_guides/line_drift_1_1.pmd",
-    "/model/rto_guides/line_drift_2_1.pmd",
-    "/model/rto_guides/line_drift_3_1.pmd",
-    "/model/rto_guides/line_drift_4_1.pmd",
-    "/model/rto_guides/line_drift_5_1.pmd",
-    "/model/rto_guides/line_drift_6_1.pmd",
-    "/model/rto_guides/line_drift_7_1.pmd",
-    "/model/rto_guides/line_drift_8_1.pmd",
-    "/model/rto_guides/line_drift_9_1.pmd",
-    "/model/rto_guides/line_drift_10_1.pmd",
-    "/model/rto_guides/line_drift_11_1.pmd",
-    "/model/rto_guides/line_drift_12_1.pmd",
-    "/model/rto_guides/line_red_2.pmd",
-    "/model/rto_guides/line_red_g1_2.pmd",
-    "/model/rto_guides/line_red_g2_2.pmd",
-    "/model/rto_guides/line_yellow_2.pmd",
-    "/model/rto_guides/line_yellow_g1_2.pmd",
-    "/model/rto_guides/line_yellow_g2_2.pmd",
-    "/model/rto_guides/line_green_2.pmd",
-    "/model/rto_guides/line_green_g1_2.pmd",
-    "/model/rto_guides/line_green_g2_2.pmd",
-    "/model/rto_guides/line_blue_2.pmd",
-    "/model/rto_guides/line_blue_g1_2.pmd",
-    "/model/rto_guides/line_blue_g2_2.pmd",
-    "/model/rto_guides/line_drift_1_2.pmd",
-    "/model/rto_guides/line_drift_2_2.pmd",
-    "/model/rto_guides/line_drift_3_2.pmd",
-    "/model/rto_guides/line_drift_4_2.pmd",
-    "/model/rto_guides/line_drift_5_2.pmd",
-    "/model/rto_guides/line_drift_6_2.pmd",
-    "/model/rto_guides/line_drift_7_2.pmd",
-    "/model/rto_guides/line_drift_8_2.pmd",
-    "/model/rto_guides/line_drift_9_2.pmd",
-    "/model/rto_guides/line_drift_10_2.pmd",
-    "/model/rto_guides/line_drift_11_2.pmd",
-    "/model/rto_guides/line_drift_12_2.pmd",
-    "/model/rto_guides/line_red_3.pmd",
-    "/model/rto_guides/line_red_g1_3.pmd",
-    "/model/rto_guides/line_red_g2_3.pmd",
-    "/model/rto_guides/line_yellow_3.pmd",
-    "/model/rto_guides/line_yellow_g1_3.pmd",
-    "/model/rto_guides/line_yellow_g2_3.pmd",
-    "/model/rto_guides/line_green_3.pmd",
-    "/model/rto_guides/line_green_g1_3.pmd",
-    "/model/rto_guides/line_green_g2_3.pmd",
-    "/model/rto_guides/line_blue_3.pmd",
-    "/model/rto_guides/line_blue_g1_3.pmd",
-    "/model/rto_guides/line_blue_g2_3.pmd",
-    "/model/rto_guides/line_drift_1_3.pmd",
-    "/model/rto_guides/line_drift_2_3.pmd",
-    "/model/rto_guides/line_drift_3_3.pmd",
-    "/model/rto_guides/line_drift_4_3.pmd",
-    "/model/rto_guides/line_drift_5_3.pmd",
-    "/model/rto_guides/line_drift_6_3.pmd",
-    "/model/rto_guides/line_drift_7_3.pmd",
-    "/model/rto_guides/line_drift_8_3.pmd",
-    "/model/rto_guides/line_drift_9_3.pmd",
-    "/model/rto_guides/line_drift_10_3.pmd",
-    "/model/rto_guides/line_drift_11_3.pmd",
-    "/model/rto_guides/line_drift_12_3.pmd",
-    "/model/rto_guides/line_red_4.pmd",
-    "/model/rto_guides/line_red_g1_4.pmd",
-    "/model/rto_guides/line_red_g2_4.pmd",
-    "/model/rto_guides/line_yellow_4.pmd",
-    "/model/rto_guides/line_yellow_g1_4.pmd",
-    "/model/rto_guides/line_yellow_g2_4.pmd",
-    "/model/rto_guides/line_green_4.pmd",
-    "/model/rto_guides/line_green_g1_4.pmd",
-    "/model/rto_guides/line_green_g2_4.pmd",
-    "/model/rto_guides/line_blue_4.pmd",
-    "/model/rto_guides/line_blue_g1_4.pmd",
-    "/model/rto_guides/line_blue_g2_4.pmd",
-    "/model/rto_guides/line_drift_1_4.pmd",
-    "/model/rto_guides/line_drift_2_4.pmd",
-    "/model/rto_guides/line_drift_3_4.pmd",
-    "/model/rto_guides/line_drift_4_4.pmd",
-    "/model/rto_guides/line_drift_5_4.pmd",
-    "/model/rto_guides/line_drift_6_4.pmd",
-    "/model/rto_guides/line_drift_7_4.pmd",
-    "/model/rto_guides/line_drift_8_4.pmd",
-    "/model/rto_guides/line_drift_9_4.pmd",
-    "/model/rto_guides/line_drift_10_4.pmd",
-    "/model/rto_guides/line_drift_11_4.pmd",
-    "/model/rto_guides/line_drift_12_4.pmd",
-};
+constexpr std::size_t shape_variants = 3;
+constexpr std::size_t models_per_length = arrow_variants * shape_variants + drift_glow_levels + center_thread_levels;
+constexpr std::size_t total_models = 4 * models_per_length;
+
+std::array<std::string, total_models> build_model_paths()
+{
+    constexpr std::array<const char *, 4> bands{"red", "yellow", "green", "blue"};
+    constexpr std::array<const char *, 3> glows{"", "_g1", "_g2"};
+    constexpr std::array<const char *, 3> shapes{"", "_l", "_r"};
+    std::array<std::string, total_models> paths{};
+    std::size_t idx = 0;
+    for (int len = 1; len <= 4; ++len)
+    {
+        for (const char *shape : shapes)
+            for (const char *band : bands)
+                for (const char *glow : glows)
+                    paths[idx++] = std::string("/model/rto_guides/line_") + band + glow + shape + "_" +
+                                   std::to_string(len) + ".pmd";
+        for (int level = 1; level <= drift_glow_levels; ++level)
+            paths[idx++] = std::string("/model/rto_guides/line_drift_") + std::to_string(level) + "_" +
+                           std::to_string(len) + ".pmd";
+        for (int level = 1; level <= center_thread_levels; ++level)
+            paths[idx++] = std::string("/model/rto_guides/line_thread_") + std::to_string(level) + "_" +
+                           std::to_string(len) + ".pmd";
+    }
+    return paths;
+}
+
+const std::array<std::string, total_models> model_paths = build_model_paths();
 
 engine::Functions fn;
 engine::VehicleRenderDispatch original_dispatch = nullptr;
@@ -162,6 +93,12 @@ std::size_t latest_length_index = 1;
 std::mutex models_mutex;
 std::array<std::array<std::uint64_t *, pool_size>, model_paths.size()> pools{};
 std::size_t active_length_index = 1;
+std::array<std::size_t, models_per_length> visible{};
+std::size_t allocated = 0;
+struct RenderStats {
+    std::size_t passes{}, drawn{}, parked{};
+    double total_us{}, peak_us{};
+} stats;
 std::atomic<bool> suspended{false}; // between release_models() and resume()
 std::atomic<bool> faulted{false};
 // A model that failed to load (e.g. a mod older than the plugin, without the
@@ -288,6 +225,7 @@ void destroy_model(std::uint64_t *model)
 
 void render_pieces(std::uint64_t context)
 {
+    const auto start = std::chrono::steady_clock::now();
     std::vector<TracePiece> pieces;
     std::size_t length_index;
     {
@@ -308,38 +246,55 @@ void render_pieces(std::uint64_t context)
                 model = nullptr;
             }
         active_length_index = length_index;
+        visible.fill(0);
+        allocated = 0;
     }
-    std::array<std::size_t, model_paths.size()> used{};
+    std::array<std::size_t, models_per_length> used{};
     for (const auto &piece : pieces)
     {
         const auto variant = piece.drift_glow_level > 0
-            ? arrow_variants + piece.drift_glow_level - 1
-            : static_cast<std::size_t>(piece.band) * 3 + piece.glow_tier;
+            ? arrow_variants * shape_variants + piece.drift_glow_level - 1
+            : piece.center_thread_level > 0
+                ? arrow_variants * shape_variants + drift_glow_levels + piece.center_thread_level - 1
+                : static_cast<std::size_t>(piece.shape) * arrow_variants +
+                      static_cast<std::size_t>(piece.band) * 3 + piece.glow_tier;
         const auto band = length_index * models_per_length + variant;
         auto &pool = pools[band];
-        std::size_t &index = used[band];
+        std::size_t &index = used[variant];
         if (index >= pool.size() || missing[band]) continue;
         if (!pool[index])
         {
-            pool[index] = create_model(model_paths[band], piece.transform);
+            pool[index] = create_model(model_paths[band].c_str(), piece.transform);
             if (!pool[index])
             {
-                log::error(std::string("Could not create ") + model_paths[band] +
+                log::error("Could not create " + model_paths[band] +
                            " - is the \"ETS2 SatNav Driving Trace\" mod enabled in the Mod Manager,"
                            " and as new as the plugin? Skipping this model until the game restarts.");
                 missing[band] = true;
                 continue;
             }
+            ++allocated;
         }
-        stage_model = model_paths[band];
+        stage_model = model_paths[band].c_str();
         render_model(pool[index], piece.transform, context);
         ++index;
     }
-    // Park instances that are not drawn this pass.
+    // Each variant draws a dense prefix. Only the newly unused tail needs parking.
     stage = "set_transform (park unused)";
-    for (std::size_t band = length_index * models_per_length; band < (length_index + 1) * models_per_length; ++band)
-        for (std::size_t i = used[band]; i < pools[band].size() && pools[band][i]; ++i)
+    for (std::size_t variant = 0; variant < models_per_length; ++variant)
+    {
+        const auto band = length_index * models_per_length + variant;
+        stats.drawn += used[variant];
+        if (visible[variant] > used[variant]) stats.parked += visible[variant] - used[variant];
+        for (std::size_t i = used[variant]; i < visible[variant]; ++i)
             fn.set_transform(node_of(pools[band][i]), &hidden_transform);
+    }
+    visible = used;
+    const double us = std::chrono::duration<double, std::micro>(
+        std::chrono::steady_clock::now() - start).count();
+    ++stats.passes;
+    stats.total_us += us;
+    stats.peak_us = std::max(stats.peak_us, us);
 
     if (!pieces.empty() && !logged_first_render)
     {
@@ -385,7 +340,7 @@ void __fastcall hooked_dispatch(std::uint64_t wrapper, std::uint64_t context)
 }
 
 engine::PrismTransform piece_transform(double x0, double y0, double z0, double x1, double y1,
-                                       double z1)
+                                       double z1, double roll_rad)
 {
     const auto split = [](double value, float &local, std::int16_t &sector) {
         const double cell = engine::sector_size;
@@ -409,11 +364,33 @@ engine::PrismTransform piece_transform(double x0, double y0, double z0, double x
     const double elevation = std::atan2(dy, std::hypot(dx, dz));
     const double cy = std::cos(yaw * 0.5), sy = std::sin(yaw * 0.5);
     const double cp = std::cos(elevation * 0.5), sp = std::sin(elevation * 0.5);
-    t.qw = static_cast<float>(cy * cp);
-    t.qx = static_cast<float>(-cy * sp);
-    t.qy = static_cast<float>(sy * cp);
-    t.qz = static_cast<float>(sy * sp);
+    const double w0 = cy * cp;
+    const double x0_q = -cy * sp;
+    const double y0_q = sy * cp;
+    const double z0_q = sy * sp;
+    if (std::abs(roll_rad) < 1e-6)
+    {
+        t.qw = static_cast<float>(w0);
+        t.qx = static_cast<float>(x0_q);
+        t.qy = static_cast<float>(y0_q);
+        t.qz = static_cast<float>(z0_q);
+    }
+    else
+    {
+        // Local roll: positive roll_rad tilts the right (-X) edge upward.
+        const double cr = std::cos(roll_rad * 0.5), sr = std::sin(roll_rad * 0.5);
+        t.qw = static_cast<float>(w0 * cr + z0_q * sr);
+        t.qx = static_cast<float>(x0_q * cr - y0_q * sr);
+        t.qy = static_cast<float>(y0_q * cr + x0_q * sr);
+        t.qz = static_cast<float>(z0_q * cr - w0 * sr);
+    }
     return t;
+}
+
+engine::PrismTransform piece_transform(double x0, double y0, double z0, double x1, double y1,
+                                       double z1)
+{
+    return piece_transform(x0, y0, z0, x1, y1, z1, 0.0);
 }
 
 bool install(const engine::Functions &functions, std::string *error)
@@ -430,6 +407,22 @@ bool install(const engine::Functions &functions, std::string *error)
     }
     hook_installed = true;
     return true;
+}
+
+std::string take_render_stats()
+{
+    std::unique_lock lock(models_mutex, std::try_to_lock);
+    if (!lock || !stats.passes) return {};
+    const auto sample = stats;
+    const auto pool = allocated;
+    stats = {};
+    lock.unlock();
+    char text[192];
+    std::snprintf(text, sizeof(text),
+        " renderer passes=%zu pool=%zu avg_drawn=%.1f avg_parked=%.1f avg_us=%.1f peak_us=%.1f",
+        sample.passes, pool, double(sample.drawn) / sample.passes, double(sample.parked) / sample.passes,
+        sample.total_us / sample.passes, sample.peak_us);
+    return text;
 }
 
 bool uninstall()
@@ -484,6 +477,9 @@ void release_models()
     }
     if (released) log::info("Released " + std::to_string(released) + " guide-line models.");
     logged_first_render = false;
+    visible.fill(0);
+    allocated = 0;
+    stats = {};
 }
 
 void resume()

@@ -6,6 +6,9 @@
 
 namespace hud {
 
+class Minimap;
+struct DrivingLineFrame;
+
 // Reads synchronized camera & truck pose from ETS2LA's game-side SDK mapping
 // (Local\ETS2LACameraProps).
 class CameraPropsReader {
@@ -52,6 +55,9 @@ public:
     void set_palette(const HudPalette& palette);
     HudPalette palette() const;
     void set_visibility(const HudVisibility& visibility);
+    void set_minimap(const Minimap* minimap);
+    void set_driving_line(DrivingLineFrame frame);
+    void clear_driving_line();
 
     using LogFn = void(*)(const char*);
     void set_logger(LogFn fn);

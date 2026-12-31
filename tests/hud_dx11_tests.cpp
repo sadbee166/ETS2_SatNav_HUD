@@ -1,16 +1,22 @@
 #include "hud/dx11_windscreen_renderer.hpp"
+#include "hud/dx11_cab_capture.hpp"
+#include "hud/dx11_driving_line_renderer.hpp"
 #include "hud/minimap.hpp"
 #include "hud/hud_config.hpp"
 #include "hud/hud_model.hpp"
 #include "hud/windscreen_math.hpp"
 
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <dxgi1_4.h>
+#include <MinHook.h>
 #include <wrl/client.h>
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <numbers>
 #include <stdexcept>
@@ -110,19 +116,111 @@ std::vector<std::uint8_t> readback_texture(ID3D11Device* device, ID3D11DeviceCon
 
 } // namespace
 
-int main() try {
+int main(int argc, char** argv) try {
     constexpr UINT kWidth = 320;
     constexpr UINT kHeight = 180;
 
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+    const auto driver = argc == 2 ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
+    check(SUCCEEDED(D3D11CreateDevice(nullptr, driver, nullptr, 0, nullptr, 0,
                                       D3D11_SDK_VERSION, &device, nullptr, &context)),
-          "Create WARP D3D11 device");
+          "Create D3D11 device");
+
+    if (argc == 2) {
+        // Optional integration check with the locally captured ETS2 DXBC files.
+        // No captured game shader binaries need to be bundled with the HUD.
+        const auto fixture = [&](const char* filename) {
+            std::ifstream stream(std::filesystem::path(argv[1]) / filename, std::ios::binary);
+            std::vector<char> bytes((std::istreambuf_iterator<char>(stream)), {});
+            check(!bytes.empty(), "Read native shader fixture");
+            return bytes;
+        };
+        const auto vs_bytes = fixture("ets2_1_61_cab_vs.cso");
+        const auto ps_bytes = fixture("ets2_1_61_cab_ps.cso");
+        const auto taa_bytes = fixture("ets2_1_61_taa_ps.cso");
+        ComPtr<ID3D11VertexShader> vs;
+        ComPtr<ID3D11PixelShader> ps, taa;
+        // The engine initializes this shader before telemetry plugins load.
+        check(SUCCEEDED(device->CreateVertexShader(vs_bytes.data(), vs_bytes.size(), nullptr, &vs)), "Pre-existing cab VS");
+        check(MH_Initialize() == MH_OK, "Initialize native capture hooks");
+        hud::Dx11CabCapture capture;
+        check(capture.install(), "Install native capture hooks");
+        check(SUCCEEDED(device->CreatePixelShader(ps_bytes.data(), ps_bytes.size(), nullptr, &ps)), "Cab PS");
+        check(SUCCEEDED(device->CreatePixelShader(taa_bytes.data(), taa_bytes.size(), nullptr, &taa)), "TAA PS");
+
+        std::array<float, 128> initial{};
+        auto buffer = [&](const float* data) {
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth = sizeof(initial);
+            desc.Usage = D3D11_USAGE_DYNAMIC;
+            desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            D3D11_SUBRESOURCE_DATA source{data, 0, 0};
+            ComPtr<ID3D11Buffer> result;
+            check(SUCCEEDED(device->CreateBuffer(&desc, &source, &result)), "Create native constants");
+            return result;
+        };
+        auto view = buffer(initial.data());
+        auto material = buffer(initial.data());
+        auto jitter = buffer(initial.data());
+        ComPtr<ID3D11DeviceContext1> context1;
+        check(SUCCEEDED(context.As(&context1)), "Get native ranged constant context");
+        const UINT first = 16, count = 16;
+        const auto write = [&](ID3D11Buffer* cb, const std::array<float, 128>& contents) {
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            check(SUCCEEDED(context->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)), "Map native constants");
+            std::memcpy(mapped.pData, contents.data(), sizeof(contents));
+            context->Unmap(cb, 0);
+        };
+        std::array<float, 128> matrices{}, properties{}, taa_constants{};
+        const auto offset = first * 4;
+        for (unsigned i = 0; i < 4; ++i) matrices[offset + i * 5] = 1.0f;
+        matrices[offset + 16] = 0.65f;
+        matrices[offset + 21] = 1.15f;
+        matrices[offset + 18] = -0.002f;
+        matrices[offset + 22] = -0.004f;
+        matrices[offset + 30] = -1.0f;
+        properties[offset + 12] = 1.0f;
+        taa_constants[offset + 32] = 0.001f;
+        taa_constants[offset + 33] = -0.002f;
+        write(view.Get(), matrices);
+        write(material.Get(), properties);
+        write(jitter.Get(), taa_constants);
+        for (unsigned frame = 0; frame < 2; ++frame) {
+            context->VSSetShader(vs.Get(), nullptr, 0);
+            context->PSSetShader(ps.Get(), nullptr, 0);
+            auto* view_buffer = view.Get();
+            auto* material_buffer = material.Get();
+            context1->VSSetConstantBuffers1(0, 1, &view_buffer, &first, &count);
+            context1->PSSetConstantBuffers1(0, 1, &material_buffer, &first, &count);
+            context->DrawIndexed(0, 0, 0);
+            if (frame == 0) {
+                context->PSSetShader(taa.Get(), nullptr, 0);
+                auto* taa_buffer = jitter.Get();
+                context1->PSSetConstantBuffers1(0, 1, &taa_buffer, &first, &count);
+                context->Draw(0, 0);
+            }
+            const auto cab = capture.readback_for_test(context.Get());
+            check(cab && cab->model_to_view[0] == 1.0f, "Native cab draw captured ranged matrices");
+            const auto x = frame == 0 ? 0.f : matrices[offset + 18];
+            const auto y = frame == 0 ? 0.f : matrices[offset + 22];
+            check(std::abs(cab->model_to_clip[2] - x) < 1e-6f &&
+                std::abs(cab->model_to_clip[6] - y) < 1e-6f, "Native cab projection jitter correction");
+            capture.end_frame(context.Get());
+            check(!capture.readback_for_test(context.Get()), "Native cab matrix does not survive the frame");
+        }
+        capture.shutdown();
+        MH_Uninitialize();
+        std::cout << "Native cab capture integration passed.\n";
+        return 0;
+    }
 
     hud::Dx11WindscreenRenderer renderer;
     std::string error;
-    check(renderer.init(device.Get(), context.Get(), &error), "Init Dx11WindscreenRenderer");
+    if (!renderer.init(device.Get(), context.Get(), &error)) {
+        throw std::runtime_error("Init Dx11WindscreenRenderer: " + error);
+    }
 
     const auto state = make_active_state();
     const auto quad = make_fullscreen_quad();
@@ -259,6 +357,193 @@ int main() try {
     check(pal_lit > 500, "Custom palette HUD illuminates pixels");
     check(pal_r_sum > pal_g_sum * 3 && pal_b_sum > pal_g_sum * 3,
           "Custom magenta palette renders red/blue-dominant HUD instead of green");
+
+    // 4. GPU-projected cab quad path (vs_main_gpu_cab)
+    {
+        hud::GpuCabState gpu_state{};
+        gpu_state.has_cab = 1u;
+        gpu_state.has_taa = 1u;
+        gpu_state.eye_aligned = 1u;
+        gpu_state.eye_forward_aligned = 1u;
+        gpu_state.eye_anchor[0] = 0.0f;
+        gpu_state.eye_anchor[1] = 0.0f;
+        gpu_state.eye_anchor[2] = 0.0f;
+        // Identity model_to_view
+        gpu_state.model_to_view[0] = 1.0f;
+        gpu_state.model_to_view[5] = 1.0f;
+        gpu_state.model_to_view[10] = 1.0f;
+        gpu_state.model_to_view[15] = 1.0f;
+        // Perspective projection (row-major) looking down -Z
+        const hud::Mat4 proj = hud::make_perspective_rh_zo(1.1f, static_cast<float>(kWidth) / kHeight, 0.1f, 100.0f);
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                gpu_state.model_to_clip[r * 4 + c] = proj.m[c * 4 + r];
+            }
+        }
+        gpu_state.taa_jitter[0] = 0.001f;
+        gpu_state.taa_jitter[1] = -0.001f;
+
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = sizeof(hud::GpuCabState);
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        bd.StructureByteStride = sizeof(hud::GpuCabState);
+        D3D11_SUBRESOURCE_DATA init{&gpu_state, 0, 0};
+        ComPtr<ID3D11Buffer> cab_buf;
+        ComPtr<ID3D11ShaderResourceView> cab_srv;
+        check(SUCCEEDED(device->CreateBuffer(&bd, &init, &cab_buf)), "Create GPU cab state buffer");
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
+        srvd.Format = DXGI_FORMAT_UNKNOWN;
+        srvd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        srvd.Buffer.NumElements = 1;
+        check(SUCCEEDED(device->CreateShaderResourceView(cab_buf.Get(), &srvd, &cab_srv)), "Create GPU cab state SRV");
+
+        hud::GpuCabProjectionInput gpu_in{};
+        gpu_in.cab_state_srv = cab_srv.Get();
+        gpu_in.mount = hud::WindscreenMount{};
+        gpu_in.mount.head_relative_offset = {0.0f, 0.0f, -0.75f};
+
+        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
+        check(renderer.render_to_rtv_gpu_cab(sdr_rtv.Get(), kWidth, kHeight, state, gpu_in, 0.96f),
+              "Render HUD via GPU cab projection shader");
+        UINT pitch = 0;
+        const auto px = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
+        std::size_t lit = 0;
+        for (UINT y = 0; y < kHeight; ++y) {
+            const auto* row = px.data() + y * pitch;
+            for (UINT x = 0; x < kWidth; ++x)
+                if (row[x * 4 + 0] > 8 || row[x * 4 + 1] > 8 || row[x * 4 + 2] > 8) ++lit;
+        }
+        check(lit > 300, "GPU cab projection illuminates HUD pixels");
+
+        // When has_cab == 0, shader must collapse quad to degenerate (0 lit pixels).
+        gpu_state.has_cab = 0u;
+        context->UpdateSubresource(cab_buf.Get(), 0, nullptr, &gpu_state, 0, 0);
+        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
+        check(renderer.render_to_rtv_gpu_cab(sdr_rtv.Get(), kWidth, kHeight, state, gpu_in, 0.96f),
+              "Render GPU cab with has_cab == 0");
+        const auto empty_px = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
+        std::size_t empty_lit = 0;
+        for (UINT y = 0; y < kHeight; ++y) {
+            const auto* row = empty_px.data() + y * pitch;
+            for (UINT x = 0; x < kWidth; ++x)
+                if (row[x * 4 + 0] > 0 || row[x * 4 + 1] > 0 || row[x * 4 + 2] > 0) ++empty_lit;
+        }
+        check(empty_lit == 0, "GPU cab shader draws nothing when has_cab == 0");
+    }
+
+    // 5. GPU Minimap static road VB + route VB rendering
+    {
+        satnav::MapGraph graph;
+        graph.add({1, 2, {{-40.0f, 0.0f, 0.0f}, {40.0f, 0.0f, -80.0f}}, true});
+        graph.add({2, 3, {{0.0f, 0.0f, 20.0f}, {0.0f, 0.0f, -90.0f}}, true});
+        hud::Minimap minimap(graph);
+        renderer.set_minimap(&minimap);
+
+        auto map_state = state;
+        map_state.minimap.reset();
+        map_state.gpu_minimap.valid = true;
+        map_state.gpu_minimap.truck_x = 0.0f;
+        map_state.gpu_minimap.truck_z = 0.0f;
+        map_state.gpu_minimap.fwd_x = 0.0f;
+        map_state.gpu_minimap.fwd_z = -1.0f;
+        map_state.gpu_minimap.route_xz = std::make_shared<std::vector<hud::Vec2>>(
+            std::vector<hud::Vec2>{{0.0f, 0.0f}, {0.0f, -60.0f}, {20.0f, -85.0f}});
+
+        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
+        check(renderer.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, map_state, quad, 0.96f),
+              "Render HUD with GPU minimap");
+        UINT pitch = 0;
+        const auto with_map = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
+
+        map_state.visibility.show_map = false;
+        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
+        check(renderer.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, map_state, quad, 0.96f),
+              "Render HUD with GPU minimap hidden");
+        const auto without_map = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
+        check(with_map != without_map, "GPU minimap contributes visible pixels");
+    }
+
+    // 6. GPU Instanced 3D Driving-Line Renderer + Depth Occlusion
+    {
+        hud::Dx11DrivingLineRenderer dl;
+        std::string dl_err;
+        check(dl.init(device.Get(), context.Get(), &dl_err), "Init Dx11DrivingLineRenderer");
+
+        std::vector<satnav::Segment> segs;
+        for (int i = 0; i < 6; ++i) {
+            satnav::Segment s{};
+            s.start = {0.0f, 0.0f, -6.0f - i * 3.0f};
+            s.end = {0.0f, 0.0f, -9.0f - i * 3.0f};
+            s.center_distance_m = 7.5f + i * 3.0f;
+            s.band = static_cast<satnav::SegmentBand>(i % 4);
+            s.shape = (i == 4) ? satnav::SegmentShape::left_wing
+                    : (i == 5) ? satnav::SegmentShape::center_thread
+                               : satnav::SegmentShape::full;
+            if (i == 5) s.center_thread_intensity = 0.9f;
+            if (i == 1) { s.drift_glow_offset_m = 1.2f; s.drift_glow_intensity = 0.8f; }
+            segs.push_back(s);
+        }
+        satnav::TraceWave wave;
+        wave.advance(0.016f, 1.0f, 45.0f, 200.0f);
+        satnav::DrivingLine cfg{};
+        cfg.audio_reactive = true;
+        const auto dl_frame = hud::build_gpu_driving_line_frame(segs, wave, cfg);
+        check(dl_frame.instances.size() == 7, "DrivingLineFrame packs arrows + drift glow");
+
+        hud::CameraSnapshot cam{};
+        cam.valid = true;
+        cam.position = {0.0f, 2.5f, 0.0f};
+        cam.rotation = hud::quat_from_euler_yxz(0.0f, -0.15f, 0.0f);
+        cam.projection = hud::make_perspective_rh_zo(1.1f, static_cast<float>(kWidth) / kHeight, 0.5f, 200.0f);
+
+        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
+        check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dl_frame, cam),
+              "Render GPU instanced driving lines");
+        UINT pitch = 0;
+        const auto dl_px = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
+        std::size_t dl_lit = 0;
+        for (UINT y = 0; y < kHeight; ++y) {
+            const auto* row = dl_px.data() + y * pitch;
+            for (UINT x = 0; x < kWidth; ++x)
+                if (row[x * 4 + 0] > 8 || row[x * 4 + 1] > 8 || row[x * 4 + 2] > 8) ++dl_lit;
+        }
+        check(dl_lit > 100, "GPU instanced driving lines illuminate pixels");
+
+        // Depth occlusion test: clear depth to 0.0 (everything closer than driving lines) -> 0 lit pixels.
+        D3D11_TEXTURE2D_DESC dtd{};
+        dtd.Width = kWidth;
+        dtd.Height = kHeight;
+        dtd.MipLevels = 1;
+        dtd.ArraySize = 1;
+        dtd.Format = DXGI_FORMAT_R24G8_TYPELESS;
+        dtd.SampleDesc.Count = 1;
+        dtd.Usage = D3D11_USAGE_DEFAULT;
+        dtd.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> depth_tex;
+        ComPtr<ID3D11DepthStencilView> depth_dsv;
+        check(SUCCEEDED(device->CreateTexture2D(&dtd, nullptr, &depth_tex)), "Create depth texture");
+        D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{};
+        dsvd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+        dsvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        check(SUCCEEDED(device->CreateDepthStencilView(depth_tex.Get(), &dsvd, &depth_dsv)), "Create depth DSV");
+        context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
+
+        hud::SceneDepthSnapshot depth_snap{depth_tex.Get(), D3D11_COMPARISON_LESS_EQUAL, true};
+        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
+        check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dl_frame, cam, depth_snap),
+              "Render GPU driving lines with occluding depth buffer");
+        const auto occ_px = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch);
+        std::size_t occ_lit = 0;
+        for (UINT y = 0; y < kHeight; ++y) {
+            const auto* row = occ_px.data() + y * pitch;
+            for (UINT x = 0; x < kWidth; ++x)
+                if (row[x * 4 + 0] > 8 || row[x * 4 + 1] > 8 || row[x * 4 + 2] > 8) ++occ_lit;
+        }
+        check(occ_lit == 0, "Depth buffer occludes driving lines behind closer geometry");
+        dl.shutdown();
+    }
 
     renderer.shutdown();
     std::cout << "All HUD DX11 tests passed (sdr_lit=" << sdr_lit

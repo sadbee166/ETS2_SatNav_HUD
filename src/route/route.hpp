@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -41,26 +42,39 @@ private:
     std::size_t lane_count_ = 0;
 };
 
+enum class CruiseTransformMode {
+    split_wing,
+    unzip,
+    condense,
+};
+
+struct CruiseTransformConfig {
+    bool enabled = true;
+    CruiseTransformMode mode = CruiseTransformMode::split_wing;
+    float cruise_speed_mps = 16.7f;
+    float enter_delay_s = 2.0f;
+    float steering_threshold = 0.20f;
+    float interrupt_lookahead_m = 150.0f;
+    float wave_speed_mps = 120.0f;
+    float transition_s = 0.40f;
+    float split_offset_m = 1.35f;
+    float wing_roll_deg = 25.0f;
+    int condense_stride = 6;
+    float condense_lift_m = 0.08f;
+    bool center_thread = true;
+};
+
 // Reconstruct the forward, ordered portion of the SatNav route in world meters.
 struct AntiFatigueConfig {
     bool enabled = true;
-    bool near_cutout = true;
-    float near_cutout_m = 12.0f;
-    float spacing_speed_mps = 14.0f;
-    bool cruise_cadence = true;
-    int cadence_draw = 3;
-    int cadence_skip = 2;
-    bool monotony_pulse = true;
     float cruise_speed_mps = 16.7f;
-    float monotony_trigger_s = 120.0f;
-    float pulse_speed_mps = 110.0f;
-    float pulse_period_s = 2.0f;
     bool lane_drift_alert = true;
     float drift_threshold_m = 0.75f;
     float drift_clear_m = 0.45f;
     float drift_debounce_s = 0.4f;
     float drift_glow_distance_m = 35.0f;
     float drift_glow_period_s = 1.0f;
+    CruiseTransformConfig cruise_transform;
 };
 
 struct DrivingLine {
@@ -72,22 +86,57 @@ struct DrivingLine {
     float audio_sensitivity = 1.0f;
     float audio_bass_cutoff_hz = 120.0f;
     float audio_intensity = 1.0f;
-    float audio_pulse_duration_s = 0.35f;
-    float audio_wave_speed_mps = 32.0f;
+    float audio_glow_intensity = 1.0f;
+    float audio_lift_intensity = 1.0f;
+    float audio_thread_intensity = 1.0f;
+    float audio_wave_speed_mps = 45.0f;
+    float audio_pulse_length_m = 6.0f;
+    float audio_falloff_distance_m = 250.0f;
+    float audio_cooldown_s = 0.11f;
     AntiFatigueConfig anti_fatigue;
 };
 
 struct LaneChange { Point start, end; };
 
+struct RouteInfo {
+    float next_interrupt_m = std::numeric_limits<float>::infinity();
+};
+
+// The map must stay loaded and unchanged for the lifetime of the matcher.
+class RouteMatcher {
+public:
+    explicit RouteMatcher(const MapGraph& map) : map_(map) {}
+    std::vector<Point> build_trace(std::span<const NodeId> route, Pose truck, float lookahead,
+                                   std::span<const Point> previous = {}, std::vector<LaneChange>* changes = nullptr,
+                                   DrivingLine line = {}, RouteInfo* info = nullptr);
+private:
+    struct Candidate {
+        const Lane* lane;
+        std::size_t next_node;
+        float min_x, max_x, min_z, max_z;
+    };
+    const MapGraph& map_;
+    std::vector<NodeId> nodes_;
+    std::vector<Candidate> candidates_;
+};
+
 std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> route,
                                Pose truck, float lookahead, std::span<const Point> previous = {},
-                               std::vector<LaneChange>* changes = nullptr, DrivingLine line = {});
+                               std::vector<LaneChange>* changes = nullptr, DrivingLine line = {},
+                               RouteInfo* info = nullptr);
 
 enum class SegmentBand {
     blue,
     green,
     yellow,
     red,
+};
+
+enum class SegmentShape {
+    full,
+    left_wing,
+    right_wing,
+    center_thread,
 };
 
 struct Segment {
@@ -98,6 +147,9 @@ struct Segment {
     float extra_lift_m = 0.0f;
     float drift_glow_offset_m = 0.0f; // Positive to the right of the segment.
     float drift_glow_intensity = 0.0f;
+    float roll_rad = 0.0f;
+    SegmentShape shape = SegmentShape::full;
+    float center_thread_intensity = 0.0f;
 };
 
 // Spatially smooths raw map polylines, damps frame-to-frame placement jitter,

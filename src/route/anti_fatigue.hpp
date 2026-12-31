@@ -1,5 +1,7 @@
 #pragma once
 
+#include <limits>
+
 #include "route/route.hpp"
 
 namespace satnav {
@@ -12,8 +14,8 @@ struct AntiFatigueInput {
     bool blinker_right = false;
     float lateral_offset_m = 0.0f;
     bool has_active_lane_change = false;
-    bool all_straight_cruise = false;
     bool braking = false;
+    float next_interrupt_m = std::numeric_limits<float>::infinity();
 };
 
 // Horizontal distance to the nearest centerline segment, signed positive right.
@@ -22,14 +24,15 @@ float signed_lateral_offset(Point truck, std::span<const Point> path);
 class AntiFatigueController {
 public:
     void reset();
-    // Filters and decorates one fresh frame of arrow geometry. The first piece
+    // Transforms and decorates one fresh frame of arrow geometry. The first piece
     // index is supplied by RibbonSmoother and stays anchored as the cab moves.
     void process(std::vector<Segment>& segments, const AntiFatigueInput& input,
                  const AntiFatigueConfig& config, std::int64_t first_piece_index,
                  float interval_m);
 
+    bool cruise_active() const { return cruise_active_; }
+
 private:
-    double monotony_seconds_ = 0.0;
     double drift_seconds_ = 0.0;
     double glow_phase_ = 0.0;
     float glow_release_s_ = 0.0f;
@@ -37,6 +40,13 @@ private:
     int drift_candidate_side_ = 0;
     int drift_side_ = 0;
     bool drift_active_ = false;
+
+    double cruise_entry_s_ = 0.0;
+    double moderate_steer_s_ = 0.0;
+    bool cruise_active_ = false;
+    float wave_front_m_ = 0.0f;
+    float collapse_wave_front_m_ = 0.0f;
+    float collapse_scale_ = 0.0f;
 };
 
 } // namespace satnav

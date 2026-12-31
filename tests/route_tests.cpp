@@ -60,6 +60,22 @@ int main(int argc, char** argv) {
     map.add({2, 4, {{0, 0, 50}, {0, 0, 100}}});
     const NodeId turning[] = {1, 2, 3};
     const Pose truck{{1, 0, 20}, {0, 0, 1}};
+    {
+        MapGraph roads;
+        roads.add({1, 2, {{0, 0, -100}, {0, 0, 100}}});
+        roads.add({1, 3, {{4, 0, -100}, {4, 0, 100}}});
+        roads.add({3, 4, {{2000, 0, 0}, {2000, 0, 100}}});
+        RouteMatcher matcher(roads);
+        NodeId nodes[]{1, 2, 4};
+        auto path = matcher.build_trace(nodes, truck, 30);
+        require(!path.empty() && near(path.front().x, 0), "match the interior of a long lane");
+        nodes[1] = 3;
+        path = matcher.build_trace(nodes, truck, 30);
+        require(!path.empty() && near(path.front().x, 4), "same-length reroute replaces cached lanes");
+        path = matcher.build_trace(nodes, {{2015, 0, 25}, {0, 0, 1}}, 30);
+        require(!path.empty() && near(path.front().x, 2000), "jump to another lane at the 15 m limit");
+        require(matcher.build_trace({}, truck, 30).empty(), "clearing GPS drops old matches");
+    }
     const auto trace = build_trace(map, turning, truck, 150);
     require(trace.size() >= 4, "GPS route should continue through the selected turn");
     require(near(trace.front().z, 20) && near(trace.front().x, 0), "trace should start at truck progress on the lane");
@@ -85,6 +101,19 @@ int main(int argc, char** argv) {
         require(s.band == SegmentBand::blue, "straight road uses Forza cruise blue band");
 
     const Point custom_road[] = {{0, 0, 0}, {0, 0, 12}};
+    {
+        // Each pair of 6-8-10 triangles advances 16 cm for 20 cm of travel.
+        std::vector<Point> dense;
+        for (int i = 0; i <= 4000; ++i)
+            dense.push_back({i % 2 ? 0.06f : 0.0f, 0, i * 0.08f});
+        const auto arrows = ribbon_segments(dense);
+        require(arrows.size() >= 399 && std::abs(arrows[398].start.z - 318.4f) < 0.002f,
+                "dense path sampling preserves distance at the far end of the ribbon");
+        RibbonSmoother smooth;
+        const auto points = smooth.update(dense, 0.016f, 1.0f);
+        require(points.size() >= 800 && std::abs(points[780].z - 312.0f) < 0.002f,
+                "uniform resampling preserves distance across many short edges");
+    }
     DrivingLine custom_line;
     custom_line.arrow_length_m = 1.35f;
     custom_line.arrow_interval_m = 2.0f;
@@ -423,5 +452,64 @@ int main(int argc, char** argv) {
     const NodeId keep_lane[] = {10, 11, 12};
     build_trace(exit, keep_lane, {{0, 0, 80}, {0, 0, 1}}, 180, forecast, &changes);
     require(changes.empty(), "rerouting to an unrestricted road cancels the planned maneuver");
+
+    // Route interruption detection for cruise transform:
+    // 1. Motorway interchange with straight-through prefab and shallow diverging off-ramp (~10 deg).
+    MapGraph motorway;
+    motorway.add({100, 101, {{0, 0, 0}, {0, 0, 200}}});
+    motorway.add({100, 101, {{4, 0, 0}, {4, 0, 200}}});
+    // Straight-through prefab at z = 200..260, plus continuation road to z = 800.
+    motorway.add({101, 102, {{0, 0, 200}, {0, 0, 260}}, false});
+    motorway.add({101, 102, {{4, 0, 200}, {4, 0, 260}}, false});
+    motorway.add({102, 103, {{0, 0, 260}, {0, 0, 800}}});
+    motorway.add({102, 103, {{4, 0, 260}, {4, 0, 800}}});
+    // Shallow ~10 deg off-ramp prefab sharing entrance node 101.
+    motorway.add({101, 104, {{4, 0, 200}, {4 + 10.6f, 0, 260}}, false});
+    motorway.add({104, 105, {{4 + 10.6f, 0, 260}, {4 + 50.0f, 0, 480}}});
+
+    RouteInfo info;
+    const NodeId straight_interchange[] = {100, 101, 102, 103};
+    build_trace(motorway, straight_interchange, {{0, 0, 100}, {0, 0, 1}, 22}, 250, {}, &changes, {}, &info);
+    require(!std::isfinite(info.next_interrupt_m),
+            "straight-through motorway prefab must not trigger a cruise interruption");
+
+    // Diverging off-ramp at z=200: 100 m ahead when truck is at z=100, 200 m ahead at z=0.
+    const NodeId exit_ramp[] = {100, 101, 104, 105};
+    build_trace(motorway, exit_ramp, {{4, 0, 100}, {0, 0, 1}, 22}, 250, {}, &changes, {}, &info);
+    require(near(info.next_interrupt_m, 100.0f),
+            "shallow diverging exit ramp prefab interrupts at prefab start (100 m ahead)");
+    build_trace(motorway, exit_ramp, {{4, 0, 0}, {0, 0, 1}, 22}, 250, {}, &changes, {}, &info);
+    require(near(info.next_interrupt_m, 200.0f),
+            "diverging exit ramp beyond 150 m lookahead reports true distance (200 m)");
+
+    // Turning prefab (>= 15 deg) with no straighter alternative.
+    MapGraph turning_prefab;
+    turning_prefab.add({200, 201, {{0, 0, 0}, {0, 0, 120}}});
+    turning_prefab.add({201, 202, {{0, 0, 120}, {25, 0, 170}}, false}); // ~26.5 deg turn
+    turning_prefab.add({202, 203, {{25, 0, 170}, {125, 0, 370}}});
+    const NodeId turn_route[] = {200, 201, 202, 203};
+    build_trace(turning_prefab, turn_route, {{0, 0, 40}, {0, 0, 1}, 22}, 200, {}, &changes, {}, &info);
+    require(near(info.next_interrupt_m, 80.0f),
+            "turning prefab (>= 15 deg) interrupts at prefab entrance");
+
+    // Parallel lane change on straight highway without interrupting prefab.
+    MapGraph straight_shift;
+    for (float x : {0.0f, 4.0f}) {
+        straight_shift.add({300, 301, {{x, 0, 0}, {x, 0, 300}}});
+    }
+    straight_shift.add({301, 302, {{4, 0, 300}, {4, 0, 700}}});
+    const NodeId shift_route[] = {300, 301, 302};
+    build_trace(straight_shift, shift_route, {{0, 0, 50}, {0, 0, 1}, 22}, 250, {}, &changes, {}, &info);
+    require(!changes.empty() && !std::isfinite(info.next_interrupt_m),
+            "parallel highway lane change does not trigger a route interruption");
+
+    // Approaching route termination within lookahead reports distance to route end.
+    MapGraph short_end;
+    short_end.add({400, 401, {{0, 0, 0}, {0, 0, 120}}});
+    const NodeId end_route[] = {400, 401};
+    build_trace(short_end, end_route, {{0, 0, 20}, {0, 0, 1}, 22}, 200, {}, &changes, {}, &info);
+    require(near(info.next_interrupt_m, 100.0f),
+            "route terminating within lookahead interrupts at route end");
+
     std::cout << "Route and ribbon tests passed\n";
 }

@@ -22,11 +22,15 @@ HALF_WIDTH = 0.55   # 1.10 m total width
 HALF_LENGTH = 0.50  # default 1.00 m model for a 0.90 m arrow
 BOUND_RADIUS = 0.80
 MODEL_LENGTHS = (0.5, 1.0, 1.5, 2.0)
-GLOW_HALF_WIDTHS = (HALF_WIDTH, 0.61, 0.67)
-GLOW_LUMINANCE = (1.8, 3.2, 5.0)
+GLOW_HALF_WIDTHS = (HALF_WIDTH, 0.64, 0.74)
+GLOW_LUMINANCE_NIGHT = (1.8, 5.0, 12.0)
+GLOW_LUMINANCE_DAY = (200.0, 900.0, 2600.0)
 DRIFT_GLOW_LEVELS = 12
 DRIFT_GLOW_HALF_WIDTH = 0.65
 DRIFT_GLOW_END_FADE = 0.08
+CENTER_THREAD_LEVELS = 6
+CENTER_THREAD_HALF_WIDTH = 0.05
+CENTER_THREAD_TEX_SIZE = 64
 
 # (body_rgb, core_rgb, rim_rgb) in sRGB 0..255
 BAND_PALETTES = {
@@ -37,7 +41,7 @@ BAND_PALETTES = {
 }
 
 
-def render_forza_arrow(body_rgb, core_rgb, rim_rgb, size=TEX_SIZE):
+def render_forza_arrow(body_rgb, core_rgb, rim_rgb, size=TEX_SIZE, glow_tier=0):
     """Render a single Forza-style forward-pointing arrow (RGBA uint8).
 
     UV orientation after make_flat_pmg():
@@ -86,17 +90,43 @@ def render_forza_arrow(body_rgb, core_rgb, rim_rgb, size=TEX_SIZE):
     body = np.array(body_rgb, dtype=np.float32)
     core = np.array(core_rgb, dtype=np.float32)
     rim = np.array(rim_rgb, dtype=np.float32)
+    white = np.array([255.0, 255.0, 255.0], dtype=np.float32)
+
+    if glow_tier == 1:
+        # Vivid brightened chevron with a luminous band-colored halo.
+        body = body * 0.55 + white * 0.45
+        core = core * 0.25 + white * 0.75
+        rim = np.array(body_rgb, dtype=np.float32)
+        core_mix = np.clip(0.78 * lead_boost * center_boost + 0.18, 0.0, 0.90)
+    elif glow_tier >= 2:
+        # White-hot energy core surrounded by an intense band-colored bloom halo.
+        body = body * 0.25 + white * 0.75
+        core = white
+        rim = np.array(body_rgb, dtype=np.float32) * 0.70 + white * 0.30
+        core_mix = np.clip(0.92 * lead_boost * center_boost + 0.35, 0.0, 1.0)
 
     fill_rgb = body * (1.0 - core_mix[..., None]) + core * core_mix[..., None]
     # Subtle rear fade inside each chevron for directional motion cue
-    rear_shade = (1.0 - 0.16 * spine_t)[..., None]
+    rear_shade = (1.0 - (0.16 if glow_tier == 0 else 0.06) * spine_t)[..., None]
     fill_rgb = fill_rgb * rear_shade
 
     rgb = rim * (1.0 - body_mask[..., None]) + fill_rgb * body_mask[..., None]
 
-    # Peak opacity ~0.88 on body, ~0.72 on contrast rim, tapering gently at wing tips
+    # Peak opacity ~0.88 on base body, stepping up to opaque with a feathered outer halo on glow tiers.
     wing_atten = np.clip(1.0 - np.maximum(0.0, dx - (wing_half - wing_fade)) / wing_fade * 0.25, 0.75, 1.0)
-    alpha = outer_alpha * (0.72 * (1.0 - body_mask) + 0.88 * body_mask) * wing_atten
+    if glow_tier == 0:
+        alpha = outer_alpha * (0.72 * (1.0 - body_mask) + 0.88 * body_mask) * wing_atten
+    else:
+        body_opacity = 0.95 if glow_tier == 1 else 1.0
+        rim_opacity = 0.85 if glow_tier == 1 else 0.95
+        base_alpha = outer_alpha * (rim_opacity * (1.0 - body_mask) + body_opacity * body_mask) * wing_atten
+        halo_radius = 0.045 if glow_tier == 1 else 0.075
+        halo_peak = 0.45 if glow_tier == 1 else 0.72
+        halo = np.exp(-np.maximum(0.0, sdf) ** 2 / (2.0 * (halo_radius * 0.5) ** 2)) * halo_peak
+        halo_rgb = np.array(body_rgb, dtype=np.float32) * (0.85 if glow_tier == 1 else 0.65) + white * (0.15 if glow_tier == 1 else 0.35)
+        outside = np.clip(1.0 - outer_alpha, 0.0, 1.0)
+        rgb = rgb * outer_alpha[..., None] + halo_rgb * outside[..., None]
+        alpha = np.maximum(base_alpha, halo)
 
     # Downsample 2x2 in premultiplied alpha to target resolution.
     premul = rgb * alpha[..., None]
@@ -127,6 +157,24 @@ def render_drift_glow(strength, size=TEX_SIZE):
     rgba = np.empty((size, size, 4), dtype=np.uint8)
     rgba[..., :3] = np.round(rgb)[None, :, :].astype(np.uint8)
     rgba[..., 3] = np.round(alpha * 255.0).astype(np.uint8)
+    return rgba
+
+
+def render_center_thread(strength, size=CENTER_THREAD_TEX_SIZE):
+    """Minimalist luminous hairline along the centerline, seamless along Z."""
+    axis = (np.arange(size, dtype=np.float32) + 0.5) / size
+    x = np.abs(2.0 * axis - 1.0)
+    core = np.exp(-((x / 0.24) ** 2))
+    glow = np.cos(np.pi * x / 2.0) ** 2
+    profile = 0.65 * core + 0.35 * glow
+    alpha = (0.18 + 0.58 * strength) * profile
+    cyan = np.array([90.0, 215.0, 255.0], dtype=np.float32)
+    white = np.array([245.0, 252.0, 255.0], dtype=np.float32)
+    core_mix = np.clip(core * (0.45 + 0.45 * strength), 0.0, 1.0)
+    rgb_row = cyan[None, :] * (1.0 - core_mix[:, None]) + white[None, :] * core_mix[:, None]
+    rgba = np.empty((size, size, 4), dtype=np.uint8)
+    rgba[..., :3] = np.round(rgb_row)[None, :, :].astype(np.uint8)
+    rgba[..., 3] = np.round(alpha * 255.0)[None, :].astype(np.uint8)
     return rgba
 
 
@@ -204,12 +252,14 @@ def make_mipmapped_tobj(dds_path):
     return bytes(base) + struct.pack("<Q", len(path)) + path
 
 
-def make_flat_arrow_pmg(half_width=HALF_WIDTH, half_length=HALF_LENGTH, radius=BOUND_RADIUS):
+def make_flat_arrow_pmg(half_width=HALF_WIDTH, half_length=HALF_LENGTH, radius=BOUND_RADIUS, slice_mode="full"):
     """Resize sweep_edge.pmg into a flat top-quad ribbon with forward-aligned UVs.
 
     - Keeps Prism3D PMG v1.5 binary layout byte-compatible.
     - Flips top-face V so +Z (driving direction) maps to V=0.0 (top of DDS)
       and -Z (rear) maps to V=1.0 (bottom of DDS).
+    - Optionally slices x=0 for pixel-seamless left/right half-chevron wings
+      that reuse the exact same texture/material.
     - Collapses non-top box triangles to degenerate indices so side walls and
       bottom face do not render vertical/double arrow ghosts.
     """
@@ -217,16 +267,37 @@ def make_flat_arrow_pmg(half_width=HALF_WIDTH, half_length=HALF_LENGTH, radius=B
     vtx_base = 0xEC
     stride = 36
     # Top face vertices are v16..v19:
-    #   v16: (-w, y, -l) rear-left  -> (0, 1)
-    #   v17: (+w, y, -l) rear-right -> (1, 1)
-    #   v18: (+w, y, +l) front-right -> (1, 0)
-    #   v19: (-w, y, +l) front-left -> (0, 0)
-    top_uvs = {
-        16: (0.0, 1.0),
-        17: (1.0, 1.0),
-        18: (1.0, 0.0),
-        19: (0.0, 0.0),
-    }
+    #   v16: (-w, y, -l) rear-right  -> (0, 1)
+    #   v17: (+w, y, -l) rear-left   -> (1, 1)
+    #   v18: (+w, y, +l) front-left  -> (1, 0)
+    #   v19: (-w, y, +l) front-right -> (0, 0)
+    if slice_mode == "left":
+        # Local +X is LEFT of the +Z driving direction. Keep x in [0, +w], u in [0.5, 1.0].
+        for v_idx in (16, 19):
+            struct.pack_into("<f", data, vtx_base + v_idx * stride, 0.0)
+        top_uvs = {
+            16: (0.5, 1.0),
+            17: (1.0, 1.0),
+            18: (1.0, 0.0),
+            19: (0.5, 0.0),
+        }
+    elif slice_mode == "right":
+        # Local -X is RIGHT of the +Z driving direction. Keep x in [-w, 0], u in [0.0, 0.5].
+        for v_idx in (17, 18):
+            struct.pack_into("<f", data, vtx_base + v_idx * stride, 0.0)
+        top_uvs = {
+            16: (0.0, 1.0),
+            17: (0.5, 1.0),
+            18: (0.5, 0.0),
+            19: (0.0, 0.0),
+        }
+    else:
+        top_uvs = {
+            16: (0.0, 1.0),
+            17: (1.0, 1.0),
+            18: (1.0, 0.0),
+            19: (0.0, 0.0),
+        }
     for v_idx, (u_val, v_val) in top_uvs.items():
         uv_off = vtx_base + v_idx * stride + 28
         struct.pack_into("<2f", data, uv_off, u_val, v_val)
@@ -247,10 +318,10 @@ def make_flat_arrow_pmg(half_width=HALF_WIDTH, half_length=HALF_LENGTH, radius=B
 
 
 def write_preview_sheet(band_rgba, out_path):
-    """Compare geometry and the shared texture. Actual HDR bloom requires the game."""
+    """Compare per-tier chevron textures and physical widths. HDR bloom renders in-game."""
     tile = TEX_SIZE
     pad = 24
-    label_width = 104
+    label_width = 128
     width = label_width + pad + 4 * (tile + pad)
     height = pad * 2 + 3 * (tile + pad)
     canvas = Image.new("RGBA", (width, height), (36, 40, 46, 255))
@@ -262,12 +333,14 @@ def write_preview_sheet(band_rgba, out_path):
     canvas = Image.fromarray(arr, "RGBA")
 
     draw = ImageDraw.Draw(canvas)
-    draw.text((pad, 8), "Shared chevron textures and physical width; HDR bloom rendered in-game.", fill=(230, 234, 240, 255))
+    draw.text((pad, 8), "Per-tier chevron textures and physical width; HDR bloom rendered in-game.", fill=(230, 234, 240, 255))
     for tier, label in enumerate(("Base", "Glow 1", "Glow 2")):
         y = pad * 2 + tier * (tile + pad)
-        draw.text((pad, y + tile // 2 - 10), f"{label}\nLum {GLOW_LUMINANCE[tier]}", fill=(230, 234, 240, 255))
+        draw.text((pad, y + tile // 2 - 14),
+                  f"{label}\nN {GLOW_LUMINANCE_NIGHT[tier]} / D {GLOW_LUMINANCE_DAY[tier]:.0f}",
+                  fill=(230, 234, 240, 255))
         for i, name in enumerate(BAND_PALETTES):
-            img = Image.fromarray(band_rgba[name], "RGBA")
+            img = Image.fromarray(band_rgba[(name, tier)], "RGBA")
             scaled_width = round(tile * GLOW_HALF_WIDTHS[tier] / max(GLOW_HALF_WIDTHS))
             img = img.resize((scaled_width, tile), Image.Resampling.LANCZOS)
             x = label_width + pad + i * (tile + pad) + (tile - scaled_width) // 2
@@ -281,29 +354,41 @@ def build_package(output_path=None, preview_path=None):
 
     files = {}
     band_rgba = {}
-    for band, (body, core, rim) in BAND_PALETTES.items():
-        model = f"/model/rto_guides/line_{band}"
-        rgba = render_forza_arrow(body, core, rim)
-        band_rgba[band] = rgba
-        files[model + ".dds"] = encode_dds_a8r8g8b8(rgba)
-        files[model + ".tobj"] = make_mipmapped_tobj(model + ".dds")
-
     for tier, half_width in enumerate(GLOW_HALF_WIDTHS):
-        pmgs = [make_flat_arrow_pmg(half_width=half_width, half_length=length / 2,
-                                    radius=(half_width**2 + (length / 2)**2)**0.5 + 0.06)
-                for length in MODEL_LENGTHS]
-        for band in BAND_PALETTES:
+        shape_pmgs = {
+            "": [make_flat_arrow_pmg(half_width=half_width, half_length=length / 2,
+                                     radius=(half_width**2 + (length / 2)**2)**0.5 + 0.06,
+                                     slice_mode="full")
+                 for length in MODEL_LENGTHS],
+            "_l": [make_flat_arrow_pmg(half_width=half_width, half_length=length / 2,
+                                       radius=(half_width**2 + (length / 2)**2)**0.5 + 0.06,
+                                       slice_mode="left")
+                   for length in MODEL_LENGTHS],
+            "_r": [make_flat_arrow_pmg(half_width=half_width, half_length=length / 2,
+                                       radius=(half_width**2 + (length / 2)**2)**0.5 + 0.06,
+                                       slice_mode="right")
+                   for length in MODEL_LENGTHS],
+        }
+        for band, (body, core, rim) in BAND_PALETTES.items():
             base_model = f"/model/rto_guides/line_{band}"
             model = base_model + (f"_g{tier}" if tier else "")
-            # The glow comes from Prism3D's HDR bloom using material luminance.
-            # All tiers share the original chevron texture and its band hue.
+            rgba = render_forza_arrow(body, core, rim, glow_tier=tier)
+            band_rgba[(band, tier)] = rgba
+            files[model + ".dds"] = encode_dds_a8r8g8b8(rgba)
+            files[model + ".tobj"] = make_mipmapped_tobj(model + ".dds")
+            # Scale both night and daytime HDR emission across glow tiers so
+            # pulses read clearly under midday sun as well as at night.
             files[model + ".mat"] = make_material(
-                (255, 255, 255), base_model + ".tobj", (GLOW_LUMINANCE[tier], 200.0), "eut2.dif.lum.over"
+                (255, 255, 255), model + ".tobj",
+                (GLOW_LUMINANCE_NIGHT[tier], GLOW_LUMINANCE_DAY[tier]),
+                "eut2.dif.lum.over",
             )
-            for i, pmg in enumerate(pmgs):
-                variant = f"{model}_{i + 1}"
-                files[variant + ".pmd"] = make_pmd(model + ".mat")
-                files[variant + ".pmg"] = pmg
+            pmd_bytes = make_pmd(model + ".mat")
+            for suffix, pmgs in shape_pmgs.items():
+                for i, pmg in enumerate(pmgs):
+                    variant = f"{model}{suffix}_{i + 1}"
+                    files[variant + ".pmd"] = pmd_bytes
+                    files[variant + ".pmg"] = pmg
 
     # Placement is animated continuously by the plugin. Prism3D's placement
     # transform has no per-instance opacity, so use twelve feathered materials.
@@ -327,6 +412,30 @@ def build_package(output_path=None, preview_path=None):
         for i, pmg in enumerate(drift_pmgs):
             variant = f"{model}_{i + 1}"
             files[variant + ".pmd"] = make_pmd(model + ".mat")
+            files[variant + ".pmg"] = pmg
+
+    thread_pmgs = [
+        make_flat_arrow_pmg(
+            half_width=CENTER_THREAD_HALF_WIDTH, half_length=length / 2.0,
+            radius=(CENTER_THREAD_HALF_WIDTH**2 + (length / 2.0)**2)**0.5 + 0.06
+        )
+        for length in MODEL_LENGTHS
+    ]
+    for level in range(1, CENTER_THREAD_LEVELS + 1):
+        strength = level / CENTER_THREAD_LEVELS
+        model = f"/model/rto_guides/line_thread_{level}"
+        rgba = render_center_thread(strength)
+        files[model + ".dds"] = encode_dds_a8r8g8b8(rgba)
+        files[model + ".tobj"] = make_mipmapped_tobj(model + ".dds")
+        files[model + ".mat"] = make_material(
+            (255, 255, 255), model + ".tobj",
+            (1.0 + 1.0 * strength, 100.0 + 140.0 * strength),
+            "eut2.dif.lum.over",
+        )
+        pmd_bytes = make_pmd(model + ".mat")
+        for i, pmg in enumerate(thread_pmgs):
+            variant = f"{model}_{i + 1}"
+            files[variant + ".pmd"] = pmd_bytes
             files[variant + ".pmg"] = pmg
 
     files["/manifest.sii"] = (

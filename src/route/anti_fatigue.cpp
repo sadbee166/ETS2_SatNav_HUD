@@ -3,9 +3,16 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 
 namespace satnav {
 namespace {
+
+constexpr float kDegToRad = std::numbers::pi_v<float> / 180.0f;
+constexpr float kHardSteerThreshold = 0.35f;
+constexpr float kModerateSteerGraceS = 0.8f;
+constexpr float kGlowStartM = 1.35f;
+constexpr float kGlowReleaseDurationS = 0.25f;
 
 float smoothstep(float progress) {
     const float t = std::clamp(progress, 0.0f, 1.0f);
@@ -16,8 +23,24 @@ float sweep_intensity(float phase) {
     return smoothstep(phase / 0.2f) * smoothstep((1.0f - phase) / 0.25f);
 }
 
-constexpr float glow_start_m = 1.35f;
-constexpr float glow_release_duration_s = 0.25f;
+Point lerp_point(Point a, Point b, float t) {
+    return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t};
+}
+
+void shift_lateral(Segment& segment, float offset_m) {
+    if (std::abs(offset_m) < 1e-5f) return;
+    const float dx = segment.end.x - segment.start.x;
+    const float dz = segment.end.z - segment.start.z;
+    const float horizontal = std::hypot(dx, dz);
+    if (horizontal < 1e-4f) return;
+    // Positive offsets point right in the segment's travel frame.
+    const float ox = -dz / horizontal * offset_m;
+    const float oz = dx / horizontal * offset_m;
+    segment.start.x += ox;
+    segment.start.z += oz;
+    segment.end.x += ox;
+    segment.end.z += oz;
+}
 
 } // namespace
 
@@ -53,17 +76,15 @@ void AntiFatigueController::process(std::vector<Segment>& segments, const AntiFa
         return;
     }
 
-    // A turn, exit, or brake application interrupts a sustained cruise.
-    const bool highway = input.speed_mps >= config.cruise_speed_mps;
+    const float dt = std::max(0.0f, input.dt_seconds);
+    const bool highway_drift = input.speed_mps >= config.cruise_speed_mps;
     const bool signaling = input.blinker_left || input.blinker_right;
-    const bool calm = highway && std::abs(input.steering) < 0.05f && !input.braking &&
-                      !signaling && !input.has_active_lane_change && input.all_straight_cruise;
-    monotony_seconds_ = config.monotony_pulse && calm ? monotony_seconds_ + input.dt_seconds : 0.0;
 
+    // 1. Lane-drift alert state machine.
     const float lateral = std::abs(input.lateral_offset_m);
     const int drift_side = input.lateral_offset_m < 0.0f ? -1 : 1;
-    const double phase_step = input.dt_seconds / config.drift_glow_period_s;
-    if (!config.lane_drift_alert || !highway || signaling || input.has_active_lane_change) {
+    const double phase_step = dt / config.drift_glow_period_s;
+    if (!config.lane_drift_alert || !highway_drift || signaling || input.has_active_lane_change) {
         drift_seconds_ = glow_phase_ = 0.0;
         glow_release_s_ = 0.0f;
         drift_active_ = false;
@@ -72,14 +93,14 @@ void AntiFatigueController::process(std::vector<Segment>& segments, const AntiFa
             lateral < std::min(config.drift_clear_m, config.drift_threshold_m))) {
             drift_active_ = false;
             drift_seconds_ = 0.0;
-            glow_release_s_ = glow_release_duration_s;
+            glow_release_s_ = kGlowReleaseDurationS;
             glow_release_intensity_ = sweep_intensity(static_cast<float>(glow_phase_));
         }
         if (drift_active_) {
             glow_phase_ = std::fmod(glow_phase_ + phase_step, 1.0);
         } else {
             if (glow_release_s_ > 0.0f) {
-                glow_release_s_ = std::max(0.0f, glow_release_s_ - input.dt_seconds);
+                glow_release_s_ = std::max(0.0f, glow_release_s_ - dt);
                 glow_phase_ = std::min(1.0, glow_phase_ + phase_step);
             }
             if (lateral >= config.drift_threshold_m) {
@@ -87,7 +108,7 @@ void AntiFatigueController::process(std::vector<Segment>& segments, const AntiFa
                     drift_seconds_ = 0.0;
                     drift_candidate_side_ = drift_side;
                 }
-                drift_seconds_ += input.dt_seconds;
+                drift_seconds_ += dt;
                 if (drift_seconds_ >= config.drift_debounce_s) {
                     drift_active_ = true;
                     drift_side_ = drift_side;
@@ -100,46 +121,199 @@ void AntiFatigueController::process(std::vector<Segment>& segments, const AntiFa
         }
     }
 
-    const bool spacing = input.speed_mps > config.spacing_speed_mps;
-    const float cutout = config.near_cutout && spacing ? config.near_cutout_m : 0.0f;
-    const double pulse_age = monotony_seconds_ - config.monotony_trigger_s;
-    const auto cadence_length = static_cast<std::int64_t>(config.cadence_draw) + config.cadence_skip;
-    const bool drifting = drift_active_ || glow_release_s_ > 0.0f;
-    const float phase = static_cast<float>(glow_phase_);
-    // The glow is transparent at both ends of its inward sweep, so repeated
-    // launches are visually continuous. Finish the current sweep on release.
-    const float glow_offset = drift_side_ * glow_start_m * (1.0f - smoothstep(phase));
-    const float glow_intensity = drift_active_ ? sweep_intensity(phase) :
-        std::min(sweep_intensity(phase), glow_release_intensity_ * smoothstep(glow_release_s_ / glow_release_duration_s));
+    // 2. Relaxed cruise state machine & route interruption detection.
+    const auto& ct = config.cruise_transform;
+    const bool curve_ahead = std::any_of(segments.begin(), segments.end(), [&](const Segment& s) {
+        return s.center_distance_m <= ct.interrupt_lookahead_m &&
+               (s.band == SegmentBand::yellow || s.band == SegmentBand::red);
+    });
+    const bool route_interrupt = input.next_interrupt_m <= ct.interrupt_lookahead_m;
+    const float abs_steer = std::abs(input.steering);
+    const float hard_steer_limit = std::max(kHardSteerThreshold, ct.steering_threshold);
+    const bool hard_interrupt = !ct.enabled ||
+                                input.speed_mps < ct.cruise_speed_mps ||
+                                drift_active_ ||
+                                curve_ahead ||
+                                route_interrupt ||
+                                abs_steer >= hard_steer_limit;
 
-    std::size_t kept = 0;
-    for (std::size_t i = 0; i < segments.size(); ++i) {
-        auto segment = segments[i];
-        const float distance = segment.center_distance_m;
-        const bool cruise = segment.band == SegmentBand::blue && !segment.lane_change;
-        if (drifting && distance <= config.drift_glow_distance_m && !segment.lane_change) {
-            segment.drift_glow_offset_m = glow_offset;
-            // Feather the last third of the strip into the ordinary trace.
-            segment.drift_glow_intensity = glow_intensity *
-                smoothstep(3.0f * (1.0f - distance / config.drift_glow_distance_m));
-        } else if (cruise) {
-            if (distance < cutout) continue;
-            // Each launch travels from the cutout boundary to the horizon.
-            // Passing time at this station selects one three-arrow packet.
-            const double elapsed = pulse_age - (distance - cutout) / config.pulse_speed_mps;
-            const bool pulse = !drifting && config.monotony_pulse && calm && elapsed >= 0.0 &&
-                std::fmod(elapsed, config.pulse_period_s) < 3.0f * interval_m / config.pulse_speed_mps;
-            if (pulse) {
-                segment.band = SegmentBand::green;
-                segment.extra_lift_m = 0.06f;
-            } else if (spacing && config.cruise_cadence &&
-                       (first_piece_index + static_cast<std::int64_t>(i)) % cadence_length >= config.cadence_draw) {
-                continue;
+    const bool was_active = cruise_active_;
+    float wave_dt = dt;
+    if (hard_interrupt) {
+        cruise_active_ = false;
+        cruise_entry_s_ = 0.0;
+        moderate_steer_s_ = 0.0;
+    } else if (abs_steer >= ct.steering_threshold) {
+        if (cruise_active_) {
+            moderate_steer_s_ += dt;
+            if (moderate_steer_s_ > kModerateSteerGraceS) {
+                cruise_active_ = false;
+                cruise_entry_s_ = 0.0;
+                moderate_steer_s_ = 0.0;
+            }
+        } else {
+            cruise_entry_s_ = std::max(0.0, cruise_entry_s_ - 3.0 * dt);
+        }
+    } else {
+        moderate_steer_s_ = 0.0;
+        if (!cruise_active_) {
+            cruise_entry_s_ += dt;
+            if (cruise_entry_s_ >= ct.enter_delay_s) {
+                cruise_active_ = true;
+                wave_front_m_ = 0.0f;
+                wave_dt = static_cast<float>(cruise_entry_s_ - ct.enter_delay_s);
             }
         }
-        segments[kept++] = segment;
     }
-    segments.resize(kept);
+
+    // 3. Spatial wavefront progression & smooth reverse easing.
+    const float transition_s = std::max(0.001f, ct.transition_s);
+    const float ramp_m = std::max(0.001f, ct.wave_speed_mps * transition_s);
+    if (cruise_active_) {
+        wave_front_m_ = std::min(wave_front_m_ + ct.wave_speed_mps * wave_dt, 10000.0f);
+        if (collapse_scale_ > 0.0f) {
+            collapse_scale_ = std::max(0.0f, collapse_scale_ - dt / transition_s);
+        }
+    } else {
+        if (was_active) {
+            collapse_wave_front_m_ = wave_front_m_;
+            collapse_scale_ = 1.0f;
+            wave_front_m_ = 0.0f;
+        }
+        if (collapse_scale_ > 0.0f) {
+            collapse_scale_ = std::max(0.0f, collapse_scale_ - dt / transition_s);
+        }
+    }
+
+    const bool transform_visible = cruise_active_ || collapse_scale_ > 0.0f;
+    const bool drifting = drift_active_ || glow_release_s_ > 0.0f;
+    const float phase = static_cast<float>(glow_phase_);
+    const float glow_offset = drift_side_ * kGlowStartM * (1.0f - smoothstep(phase));
+    const float glow_intensity = drift_active_ ? sweep_intensity(phase) :
+        std::min(sweep_intensity(phase),
+                 glow_release_intensity_ * smoothstep(glow_release_s_ / kGlowReleaseDurationS));
+
+    const auto progress_at = [&](float distance_m) -> float {
+        float t = 0.0f;
+        if (cruise_active_) {
+            t = smoothstep((wave_front_m_ - distance_m) / ramp_m);
+        }
+        if (collapse_scale_ > 0.0f) {
+            const float collapse_t =
+                smoothstep((collapse_wave_front_m_ - distance_m) / ramp_m) * smoothstep(collapse_scale_);
+            t = std::max(t, collapse_t);
+        }
+        return t;
+    };
+
+    // 4. Apply drift glow and cruise transform.
+    std::vector<Segment> out;
+    const std::size_t reserve_mult = (ct.mode == CruiseTransformMode::split_wing ? 2 : 1) + (ct.center_thread ? 1 : 0);
+    out.reserve(segments.size() * reserve_mult);
+
+    const std::int64_t stride = std::max(2, ct.condense_stride);
+    const float roll_max_rad = ct.wing_roll_deg * kDegToRad;
+
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        Segment seg = segments[i];
+        const float distance = seg.center_distance_m;
+        const bool apply_drift = drifting && distance <= config.drift_glow_distance_m && !seg.lane_change;
+        if (apply_drift) {
+            seg.drift_glow_offset_m = glow_offset;
+            seg.drift_glow_intensity = glow_intensity *
+                smoothstep(3.0f * (1.0f - distance / config.drift_glow_distance_m));
+            out.push_back(seg);
+            continue;
+        }
+
+        const bool transformable = transform_visible &&
+                                   seg.band != SegmentBand::yellow &&
+                                   seg.band != SegmentBand::red;
+        if (!transformable) {
+            out.push_back(seg);
+            continue;
+        }
+
+        const float t = progress_at(distance);
+        if (t <= 0.001f) {
+            out.push_back(seg);
+            continue;
+        }
+
+        if (ct.center_thread && t > 0.05f) {
+            Segment thread = seg;
+            thread.shape = SegmentShape::center_thread;
+            thread.center_thread_intensity = t;
+            out.push_back(thread);
+        }
+
+        const std::int64_t world_idx = first_piece_index + static_cast<std::int64_t>(i);
+        switch (ct.mode) {
+        case CruiseTransformMode::split_wing: {
+            const float offset = ct.split_offset_m * t;
+            const float roll = roll_max_rad * t;
+
+            Segment left = seg;
+            left.shape = SegmentShape::left_wing;
+            shift_lateral(left, -offset);
+            left.roll_rad = -roll;
+            out.push_back(left);
+
+            Segment right = seg;
+            right.shape = SegmentShape::right_wing;
+            shift_lateral(right, offset);
+            right.roll_rad = roll;
+            out.push_back(right);
+            break;
+        }
+        case CruiseTransformMode::unzip: {
+            const bool even = ((world_idx % 2) + 2) % 2 == 0;
+            const float offset = (even ? -ct.split_offset_m : ct.split_offset_m) * t;
+            shift_lateral(seg, offset);
+            out.push_back(seg);
+            break;
+        }
+        case CruiseTransformMode::condense: {
+            const std::int64_t mod = ((world_idx % stride) + stride) % stride;
+            if (mod == 0) {
+                seg.extra_lift_m += ct.condense_lift_m * t;
+                out.push_back(seg);
+            } else if (t < 0.99f) {
+                const std::size_t steps_to_gate = static_cast<std::size_t>(stride - mod);
+                const std::size_t gate_i = i + steps_to_gate;
+                if (gate_i < segments.size() &&
+                    segments[gate_i].band != SegmentBand::yellow &&
+                    segments[gate_i].band != SegmentBand::red) {
+                    seg.start = lerp_point(seg.start, segments[gate_i].start, t);
+                    seg.end = lerp_point(seg.end, segments[gate_i].end, t);
+                    seg.center_distance_m += (segments[gate_i].center_distance_m - seg.center_distance_m) * t;
+                } else {
+                    const float dx = seg.end.x - seg.start.x;
+                    const float dy = seg.end.y - seg.start.y;
+                    const float dz = seg.end.z - seg.start.z;
+                    const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (len > 1e-4f) {
+                        const float slide = static_cast<float>(steps_to_gate) * interval_m * t;
+                        const float sx = dx / len * slide;
+                        const float sy = dy / len * slide;
+                        const float sz = dz / len * slide;
+                        seg.start.x += sx;
+                        seg.start.y += sy;
+                        seg.start.z += sz;
+                        seg.end.x += sx;
+                        seg.end.y += sy;
+                        seg.end.z += sz;
+                        seg.center_distance_m += slide;
+                    }
+                }
+                out.push_back(seg);
+            }
+            break;
+        }
+        }
+    }
+
+    segments.swap(out);
 }
 
 } // namespace satnav

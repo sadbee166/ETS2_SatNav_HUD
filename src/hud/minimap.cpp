@@ -8,6 +8,11 @@ namespace {
 
 int cell(float m) { return static_cast<int>(std::floor(m / 256.0f)); }
 
+std::uint64_t pack_cell(int x, int z) {
+    return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) |
+           static_cast<std::uint32_t>(z);
+}
+
 // Clip the parametric segment to the visible interval on both axes.
 void append(std::vector<MapView::Segment>& lines, Vec2 a, Vec2 b) {
     float start = 0, end = 1;
@@ -28,8 +33,12 @@ void append(std::vector<MapView::Segment>& lines, Vec2 a, Vec2 b) {
 } // namespace
 
 Minimap::Minimap(const satnav::MapGraph& graph) {
+    std::unordered_map<std::uint64_t, std::vector<GpuMapSegment>> buckets;
+    std::size_t total_segments = 0;
+
     for (const auto& [node, lanes] : graph.lanes_by_node()) {
         for (const auto& lane : lanes) {
+            if (lane.points.empty()) continue;
             auto lo = lane.points.front(), hi = lo;
             for (auto p : lane.points) {
                 lo.x = std::min(lo.x, p.x);
@@ -40,6 +49,39 @@ Minimap::Minimap(const satnav::MapGraph& graph) {
             for (int x = cell(lo.x); x <= cell(hi.x); ++x)
                 for (int z = cell(lo.z); z <= cell(hi.z); ++z)
                     cells_[{x, z}].push_back(&lane);
+
+            for (std::size_t i = 1; i < lane.points.size(); ++i) {
+                const auto& a = lane.points[i - 1];
+                const auto& b = lane.points[i];
+                const std::uint64_t key = pack_cell(cell((a.x + b.x) * 0.5f), cell((a.z + b.z) * 0.5f));
+                buckets[key].push_back({a.x, a.z, b.x, b.z});
+                ++total_segments;
+            }
+        }
+    }
+
+    gpu_segments_.reserve(total_segments);
+    cell_ranges_.reserve(buckets.size());
+    for (auto& [key, segs] : buckets) {
+        const auto first = static_cast<std::uint32_t>(gpu_segments_.size());
+        const auto count = static_cast<std::uint32_t>(segs.size());
+        gpu_segments_.insert(gpu_segments_.end(), segs.begin(), segs.end());
+        cell_ranges_.emplace(key, GpuMapCellRange{first, count});
+    }
+}
+
+void Minimap::visible_ranges(float truck_x, float truck_z, std::vector<GpuMapCellRange>& out) const {
+    out.clear();
+    const float radius = std::hypot(MapView::half_width, MapView::ahead);
+    const int min_x = cell(truck_x - radius) - 1;
+    const int max_x = cell(truck_x + radius) + 1;
+    const int min_z = cell(truck_z - radius) - 1;
+    const int max_z = cell(truck_z + radius) + 1;
+    for (int x = min_x; x <= max_x; ++x) {
+        for (int z = min_z; z <= max_z; ++z) {
+            if (const auto it = cell_ranges_.find(pack_cell(x, z)); it != cell_ranges_.end()) {
+                out.push_back(it->second);
+            }
         }
     }
 }

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "hud/dx11_windscreen_renderer.hpp"
+#include "hud/dx11_cab_capture.hpp"
 #include "hud/hud_model.hpp"
 #include "hud/windscreen_math.hpp"
 
@@ -66,8 +67,10 @@ CameraSnapshot g_camera{};
 WindscreenMount g_mount{};
 HudPalette g_palette{};
 HudVisibility g_visibility{};
+DrivingLineFrame g_driving_line{};
 CameraPropsReader g_present_camera_reader;
 WindscreenProjector g_projector;
+Dx11CabCapture g_native_cab;
 Dx11WindscreenRenderer g_renderer;
 std::string g_render_error;
 
@@ -83,6 +86,11 @@ struct PendingHudDraw {
     WindscreenMount mount{};
     HudPalette palette{};
     HudFrameState frame{};
+    DrivingLineFrame driving_line{};
+    SceneDepthSnapshot scene_depth{};
+    bool draw_hud = false;
+    bool has_gpu_cab = false;
+    ID3D11ShaderResourceView* gpu_cab_srv = nullptr;
 };
 
 // The manual effect runtime is invoked synchronously inside the game's Present.
@@ -178,6 +186,31 @@ void draw_hud_locked(IDXGISwapChain* swap_chain, const PendingHudDraw& draw,
     }
 }
 
+void draw_hud_gpu_cab_locked(IDXGISwapChain* swap_chain, const PendingHudDraw& draw,
+                             ID3D11RenderTargetView* ui_coverage_rtv,
+                             DXGI_COLOR_SPACE_TYPE color_space) {
+    if (g_shutting_down.load(std::memory_order_acquire) || !draw.gpu_cab_srv) return;
+
+    GpuCabProjectionInput gpu_input{};
+    gpu_input.cab_state_srv = draw.gpu_cab_srv;
+    gpu_input.mount = draw.mount;
+    gpu_input.has_proj_center = draw.camera.valid;
+    if (draw.camera.valid) {
+        gpu_input.proj_center_x = draw.camera.projection.m[8];
+        gpu_input.proj_center_y = draw.camera.projection.m[9];
+    }
+
+    std::string error;
+    if (g_renderer.render_to_swapchain_gpu_cab(swap_chain, draw.frame, gpu_input, draw.mount.opacity, &error,
+                                               ui_coverage_rtv, color_space, draw.palette)) {
+        g_draw_calls.fetch_add(1, std::memory_order_relaxed);
+        g_render_error.clear();
+    } else if (g_render_error != error) {
+        g_render_error = error;
+        hud_log("HUD GPU cab draw failed: " + error);
+    }
+}
+
 void __cdecl dlss_hud_overlay_callback(IDXGISwapChain* swap_chain,
                                        ID3D11RenderTargetView* ui_coverage_rtv,
                                        DXGI_COLOR_SPACE_TYPE color_space,
@@ -192,15 +225,28 @@ void __cdecl dlss_hud_overlay_callback(IDXGISwapChain* swap_chain,
         if (ui_coverage_rtv) g_dlss_cov_calls.fetch_add(1, std::memory_order_relaxed);
 
         std::lock_guard lock(g_render_mutex);
-        ProjectedQuad quad{};
-        if (cab_view_4x4 && cab_clip_4x4) {
-            quad = g_projector.project_cab(draw->telemetry, cab_view_4x4, cab_clip_4x4, draw->mount);
-            g_cab_draw_calls.fetch_add(1, std::memory_order_relaxed);
-        } else if (draw->camera.valid) {
-            quad = g_projector.project(draw->telemetry, draw->camera, draw->mount);
+        if (!draw->driving_line.instances.empty() && draw->camera.valid) {
+            std::string dl_err;
+            g_renderer.render_driving_line_to_swapchain(
+                swap_chain, draw->driving_line, draw->camera, draw->scene_depth,
+                &dl_err, ui_coverage_rtv, color_space);
         }
-        if (quad.visible) {
-            draw_hud_locked(swap_chain, *draw, quad, ui_coverage_rtv, color_space);
+        if (draw->draw_hud) {
+            if (cab_view_4x4 && cab_clip_4x4) {
+                const ProjectedQuad quad = g_projector.project_cab(draw->telemetry, cab_view_4x4, cab_clip_4x4, draw->mount);
+                g_cab_draw_calls.fetch_add(1, std::memory_order_relaxed);
+                if (quad.visible) {
+                    draw_hud_locked(swap_chain, *draw, quad, ui_coverage_rtv, color_space);
+                }
+            } else if (draw->has_gpu_cab && draw->gpu_cab_srv) {
+                g_cab_draw_calls.fetch_add(1, std::memory_order_relaxed);
+                draw_hud_gpu_cab_locked(swap_chain, *draw, ui_coverage_rtv, color_space);
+            } else if (draw->camera.valid) {
+                const ProjectedQuad quad = g_projector.project(draw->telemetry, draw->camera, draw->mount);
+                if (quad.visible) {
+                    draw_hud_locked(swap_chain, *draw, quad, ui_coverage_rtv, color_space);
+                }
+            }
         }
     }
     g_in_flight.fetch_sub(1, std::memory_order_acq_rel);
@@ -225,14 +271,20 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
     g_in_flight.fetch_add(1, std::memory_order_acq_rel);
     g_present_calls.fetch_add(1, std::memory_order_relaxed);
     PendingHudDraw pending;
+    const bool has_gpu_cab = g_native_cab.has_cab_this_frame();
+    ID3D11ShaderResourceView* gpu_cab_srv = has_gpu_cab ? g_native_cab.state_srv() : nullptr;
+    const SceneDepthSnapshot scene_depth = g_native_cab.scene_depth();
     const auto* previous_pending = g_pending_draw;
     g_pending_draw = nullptr;
-    if (g_enabled.load(std::memory_order_acquire) && !g_shutting_down.load(std::memory_order_acquire)) {
+    IDXGISwapChain* active_swap_chain = nullptr;
+    if (!g_shutting_down.load(std::memory_order_acquire)) {
+        const bool hud_enabled = g_enabled.load(std::memory_order_acquire);
         TelemetrySnapshot telemetry;
         CameraSnapshot camera;
         WindscreenMount mount;
         HudPalette palette;
         HudVisibility visibility;
+        DrivingLineFrame driving_line;
         {
             std::lock_guard lock(g_state_mutex);
             telemetry = g_telemetry;
@@ -240,25 +292,55 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
             mount = g_mount;
             palette = g_palette;
             visibility = g_visibility;
+            driving_line = g_driving_line;
         }
-        CameraSnapshot fresh_cam{};
-        if (g_present_camera_reader.read(fresh_cam)) {
-            camera = fresh_cam;
-        }
-        if (telemetry.electric_enabled) {
+        const bool want_hud = hud_enabled && telemetry.electric_enabled;
+        const bool want_line = !driving_line.instances.empty();
+        if (want_hud || want_line) {
+            g_native_cab.set_config_revision(telemetry.truck_config_revision);
+            CameraSnapshot fresh_cam{};
+            if (g_present_camera_reader.read(fresh_cam)) {
+                camera = fresh_cam;
+            }
             IDXGISwapChain* swap_chain = extract_swapchain(sc_host);
+            active_swap_chain = swap_chain;
             if (swap_chain) {
-                pending = {swap_chain, telemetry, camera, mount, palette,
-                           build_hud_state(telemetry, elapsed_seconds())};
-                pending.frame.visibility = visibility;
+                pending.swap_chain = swap_chain;
+                pending.telemetry = telemetry;
+                pending.camera = camera;
+                pending.mount = mount;
+                pending.palette = palette;
+                if (want_hud) {
+                    pending.frame = build_hud_state(telemetry, elapsed_seconds());
+                    pending.frame.visibility = visibility;
+                }
+                pending.driving_line = std::move(driving_line);
+                pending.scene_depth = scene_depth;
+                pending.draw_hud = want_hud;
+                pending.has_gpu_cab = has_gpu_cab;
+                pending.gpu_cab_srv = gpu_cab_srv;
                 if (g_dlss_set_overlay) {
                     g_pending_draw = &pending;
-                } else if (camera.valid) {
+                } else {
                     std::lock_guard lock(g_render_mutex);
-                    const ProjectedQuad quad = g_projector.project(telemetry, camera, mount);
-                    if (quad.visible) {
-                        draw_hud_locked(swap_chain, pending, quad, nullptr,
-                                        DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+                    if (!pending.driving_line.instances.empty() && camera.valid) {
+                        std::string dl_err;
+                        g_renderer.render_driving_line_to_swapchain(
+                            swap_chain, pending.driving_line, camera, scene_depth,
+                            &dl_err, nullptr, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+                    }
+                    if (want_hud && ((has_gpu_cab && gpu_cab_srv) || camera.valid)) {
+                        if (has_gpu_cab && gpu_cab_srv) {
+                            g_cab_draw_calls.fetch_add(1, std::memory_order_relaxed);
+                            draw_hud_gpu_cab_locked(swap_chain, pending, nullptr,
+                                                    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+                        } else {
+                            const ProjectedQuad quad = g_projector.project(telemetry, camera, mount);
+                            if (quad.visible) {
+                                draw_hud_locked(swap_chain, pending, quad, nullptr,
+                                                DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+                            }
+                        }
                     }
                 }
             }
@@ -266,6 +348,7 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
         const ULONGLONG now = GetTickCount64();
         if (now - g_last_diag_ms >= 3000) {
             g_last_diag_ms = now;
+            hud_log(g_native_cab.diagnostics());
             IDXGISwapChain* sc = extract_swapchain(sc_host);
             ProjectedQuad diag_quad{};
             float djit_x = 0.0f;
@@ -286,7 +369,7 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
                 "HUD diag: present=%llu draws=%llu dlss=%llu cab=%llu cov=%llu djit=(%.4f,%.4f) sc=%p cam=%d fov=%.1f elec=%d vis=%d "
                 "cpos=(%.1f,%.1f,%.1f) cq=(%.2f,%.2f,%.2f,%.2f) tpos=(%.1f,%.1f,%.1f) tq=(%.2f,%.2f,%.2f,%.2f) "
                 "scs=(%.2f,%.2f,%.2f) sector=(%d,%d) cabin=(%.2f,%.2f,%.2f) head=(%.2f,%.2f,%.2f) "
-                "tl=(%.2f,%.2f,w=%.2f) br=(%.2f,%.2f,w=%.2f)",
+                "tl=(%.2f,%.2f,w=%.2f) br=(%.2f,%.2f,w=%.2f) projection_center=(%.5f,%.5f) native_cab=%d",
                 static_cast<unsigned long long>(g_present_calls.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(g_draw_calls.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(g_dlss_draw_calls.load(std::memory_order_relaxed)),
@@ -304,11 +387,28 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
                 telemetry.cabin_position.x, telemetry.cabin_position.y, telemetry.cabin_position.z,
                 telemetry.head_position.x, telemetry.head_position.y, telemetry.head_position.z,
                 c0.w > 1e-4f ? c0.x / c0.w : c0.x, c0.w > 1e-4f ? c0.y / c0.w : c0.y, c0.w,
-                c2.w > 1e-4f ? c2.x / c2.w : c2.x, c2.w > 1e-4f ? c2.y / c2.w : c2.y, c2.w);
+                c2.w > 1e-4f ? c2.x / c2.w : c2.x, c2.w > 1e-4f ? c2.y / c2.w : c2.y, c2.w,
+                camera.projection.m[8], camera.projection.m[9], has_gpu_cab ? 1 : 0);
             hud_log(buf);
         }
     }
     const std::uint64_t ret = g_orig_sc_present(sc_host, a2, a3, a4);
+    {
+        std::lock_guard lock(g_render_mutex);
+        ID3D11DeviceContext* ctx = g_renderer.context();
+        if (!ctx && active_swap_chain) {
+            Microsoft::WRL::ComPtr<ID3D11Device> dev;
+            Microsoft::WRL::ComPtr<ID3D11DeviceContext> imm;
+            if (SUCCEEDED(active_swap_chain->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(dev.GetAddressOf())))) {
+                dev->GetImmediateContext(&imm);
+                g_native_cab.end_frame(imm.Get());
+            } else {
+                g_native_cab.end_frame(nullptr);
+            }
+        } else {
+            g_native_cab.end_frame(ctx);
+        }
+    }
     g_pending_draw = previous_pending;
     g_in_flight.fetch_sub(1, std::memory_order_acq_rel);
     return ret;
@@ -435,6 +535,11 @@ bool WindscreenHud::install(std::string* error) {
     g_max_djit_x = 0.0f;
     g_max_djit_y = 0.0f;
     register_dlss_overlay_callback();
+    if (g_native_cab.install()) {
+        hud_log("HUD installed native D3D11 cab capture");
+    } else {
+        hud_log("HUD native D3D11 cab capture unavailable");
+    }
 
     if (MH_CreateHook(g_end_frame_target, &hooked_end_frame, reinterpret_cast<void**>(&g_orig_end_frame)) != MH_OK ||
         MH_CreateHook(g_release_bb_target, &hooked_release_bb, reinterpret_cast<void**>(&g_orig_release_bb)) != MH_OK ||
@@ -453,6 +558,7 @@ void WindscreenHud::shutdown() {
     g_enabled.store(false, std::memory_order_release);
     g_shutting_down.store(true, std::memory_order_release);
     camera_reader_.close();
+    g_native_cab.shutdown();
 
     {
         std::lock_guard hlock(g_hook_mutex);
@@ -533,6 +639,22 @@ HudPalette WindscreenHud::palette() const {
 void WindscreenHud::set_visibility(const HudVisibility& visibility) {
     std::lock_guard lock(g_state_mutex);
     g_visibility = visibility;
+}
+
+void WindscreenHud::set_minimap(const Minimap* minimap) {
+    std::lock_guard lock(g_render_mutex);
+    g_renderer.set_minimap(minimap);
+}
+
+void WindscreenHud::set_driving_line(DrivingLineFrame frame) {
+    std::lock_guard lock(g_state_mutex);
+    g_driving_line = std::move(frame);
+}
+
+void WindscreenHud::clear_driving_line() {
+    std::lock_guard lock(g_state_mutex);
+    g_driving_line.instances.clear();
+    g_driving_line.wave_spot_count = 0;
 }
 
 void WindscreenHud::update(const TelemetrySnapshot& telemetry, const CameraSnapshot& camera) {

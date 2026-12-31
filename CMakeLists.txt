@@ -30,6 +30,15 @@ if(WIN32 AND SATNAV_BUILD_PLUGIN)
         ${MINHOOK}/src/trampoline.c ${MINHOOK}/src/hde/hde64.c)
     target_include_directories(minhook PUBLIC ${MINHOOK}/include)
 
+    add_executable(world_lines_tests tests/world_lines_tests.cpp src/plugin/world_lines.cpp
+        ${RENDERER}/src/plugin/log.cpp)
+    target_include_directories(world_lines_tests PRIVATE src ${RENDERER}/src ${MINHOOK}/include)
+    target_compile_definitions(world_lines_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    if(MSVC)
+        target_compile_options(world_lines_tests PRIVATE /EHa /utf-8)
+    endif()
+    add_test(NAME world_lines COMMAND world_lines_tests)
+
     add_library(ets2_satnav SHARED
         src/plugin/plugin.cpp
         src/plugin/audio_capture.cpp
@@ -55,6 +64,7 @@ if(TARGET ets2_satnav AND NOT SATNAV_BUILD_HUD)
 endif()
 if(SATNAV_BUILD_HUD)
     add_library(hud_core STATIC
+        src/hud/cab_frame_capture.cpp
         src/hud/hud_config.cpp
         src/hud/hud_model.cpp
         src/hud/minimap.cpp
@@ -88,6 +98,9 @@ if(SATNAV_BUILD_HUD)
 
         add_library(hud_dx11 STATIC
             src/hud/hud_painter.cpp
+            src/hud/dx11_cab_capture.cpp
+            src/hud/dx11_driving_line_renderer.cpp
+            src/hud/dx11_minimap_renderer.cpp
             src/hud/dx11_windscreen_renderer.cpp
             src/hud/windscreen_hud.cpp
             src/hud/scs_telemetry_collector.cpp)

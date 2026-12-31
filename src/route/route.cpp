@@ -37,6 +37,8 @@ float distance_to_path(Point position, std::span<const Point> path) {
     return result;
 }
 
+constexpr float match_radius = 15.0f;
+
 void match_lane(Match& best, const Lane& lane, std::size_t next_node, Pose truck,
                 std::span<const Point> previous) {
     for (std::size_t i = 1; i < lane.points.size(); ++i) {
@@ -49,7 +51,7 @@ void match_lane(Match& best, const Lane& lane, std::size_t next_node, Pose truck
         const float t = std::clamp(dot(truck.position - a, line) / squared, 0.0f, 1.0f);
         const Point position = a + line * t;
         const float separation = distance(position, truck.position);
-        if (separation > 15.0f || std::abs(position.y - truck.position.y) > 4.0f) continue;
+        if (separation > match_radius || std::abs(position.y - truck.position.y) > 4.0f) continue;
         float score = separation + 3.0f * (1.0f - heading);
         // Hold the current lane through minor steering corrections. A real
         // lane change wins once it brings the truck closer to the new lane.
@@ -72,21 +74,38 @@ bool append_point(std::vector<Point>& path, Point point, float& remaining) {
     return true;
 }
 
-Point sample(std::span<const Point> path, float distance_along) {
-    if (distance_along <= 0.0f) return path.front();
-    for (std::size_t i = 1; i < path.size(); ++i) {
-        const float gap = distance(path[i - 1], path[i]);
-        if (gap > 0.001f && distance_along <= gap)
-            return path[i - 1] + (path[i] - path[i - 1]) * (distance_along / gap);
-        distance_along -= gap;
+// Queries in each sampling pass advance along the path. Keep the cumulative
+// distance at the current edge so each pass visits every edge at most once.
+class PathCursor {
+public:
+    explicit PathCursor(std::span<const Point> path) : path_(path) {}
+
+    Point at(float station) {
+        if (station <= 0.0f) return path_.front();
+        while (next_ < path_.size()) {
+            const Point a = path_[next_ - 1], b = path_[next_];
+            const float gap = distance(a, b);
+            if (gap > 0.001f && station <= along_ + gap)
+                return a + (b - a) * static_cast<float>((station - along_) / gap);
+            along_ += gap;
+            ++next_;
+        }
+        return path_.back();
     }
-    return path.back();
+private:
+    std::span<const Point> path_;
+    std::size_t next_ = 1;
+    double along_ = 0.0;
+};
+
+Point sample(std::span<const Point> path, float distance_along) {
+    return PathCursor(path).at(distance_along);
 }
 
 float path_length(std::span<const Point> path) {
-    float total = 0.0f;
+    double total = 0.0;
     for (std::size_t i = 1; i < path.size(); ++i) total += distance(path[i - 1], path[i]);
-    return total;
+    return static_cast<float>(total);
 }
 
 std::vector<Point> resample_uniform(std::span<const Point> path, float step) {
@@ -95,8 +114,9 @@ std::vector<Point> resample_uniform(std::span<const Point> path, float step) {
     const auto count = std::max<std::size_t>(2, static_cast<std::size_t>(std::ceil(total / step)) + 1);
     std::vector<Point> out;
     out.reserve(count);
+    PathCursor cursor(path);
     for (std::size_t i = 0; i + 1 < count; ++i) {
-        out.push_back(sample(path, std::min(static_cast<float>(i) * step, total)));
+        out.push_back(cursor.at(std::min(static_cast<float>(i) * step, total)));
     }
     out.push_back(path.back());
     return out;
@@ -473,6 +493,65 @@ Point road_direction(Point delta) {
     return horizontal > 0.001f ? Point{delta.x / horizontal, 0, delta.z / horizontal} : Point{};
 }
 
+Point lane_start_dir(const Lane& lane) {
+    for (std::size_t i = 1; i < lane.points.size(); ++i) {
+        const Point dir = road_direction(lane.points[i] - lane.points[i - 1]);
+        if (length(dir) > 0.001f) return dir;
+    }
+    return {};
+}
+
+Point lane_end_dir(const Lane& lane) {
+    for (std::size_t i = lane.points.size(); i-- > 1;) {
+        const Point dir = road_direction(lane.points[i] - lane.points[i - 1]);
+        if (length(dir) > 0.001f) return dir;
+    }
+    return {};
+}
+
+float heading_angle_rad(Point a, Point b) {
+    if (length(a) < 0.001f || length(b) < 0.001f) return 0.0f;
+    return std::acos(std::clamp(dot(a, b), -1.0f, 1.0f));
+}
+
+bool is_interrupting_prefab(const MapGraph& map, const Lane& lane, Point approach) {
+    if (lane.road || lane.points.size() < 2) return false;
+    constexpr float kDegToRad = 3.14159265f / 180.0f;
+    constexpr float kTurnThresholdRad = 15.0f * kDegToRad;
+    constexpr float kDivergeThresholdRad = 8.0f * kDegToRad;
+
+    const Point h_in = length(approach) > 0.001f ? approach : lane_start_dir(lane);
+    if (length(h_in) < 0.001f) return false;
+
+    const Point self_out = lane_end_dir(lane);
+    const Point self_chord = road_direction(lane.points.back() - lane.points.front());
+    float max_turn = std::max(heading_angle_rad(h_in, self_out), heading_angle_rad(h_in, self_chord));
+    for (std::size_t i = 1; i < lane.points.size(); ++i) {
+        const Point seg = lane.points[i] - lane.points[i - 1];
+        if (std::hypot(seg.x, seg.z) < 0.5f) continue;
+        max_turn = std::max(max_turn, heading_angle_rad(h_in, road_direction(seg)));
+    }
+    if (max_turn >= kTurnThresholdRad) return true;
+
+    // Catch shallow diverging off-ramps when a straighter prefab path shares the entrance.
+    const float self_chord_turn = heading_angle_rad(h_in, self_chord);
+    const float self_out_turn = heading_angle_rad(h_in, self_out);
+    for (const auto& alt : map.outgoing(lane.from)) {
+        if (&alt == &lane || alt.road || alt.points.size() < 2) continue;
+        if (distance(alt.points.front(), lane.points.front()) > 15.0f) continue;
+        if (dot(lane_start_dir(alt), h_in) < 0.85f) continue;
+        const Point alt_out = lane_end_dir(alt);
+        const Point alt_chord = road_direction(alt.points.back() - alt.points.front());
+        const float alt_chord_turn = heading_angle_rad(h_in, alt_chord);
+        const float alt_out_turn = heading_angle_rad(h_in, alt_out);
+        if ((alt_chord_turn < self_chord_turn && heading_angle_rad(self_chord, alt_chord) >= kDivergeThresholdRad) ||
+            (alt_out_turn < self_out_turn && heading_angle_rad(self_out, alt_out) >= kDivergeThresholdRad)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 constexpr float max_jog_length = 35.0f;
 
 // Measure every segment against the same approach heading, so a densely
@@ -584,14 +663,42 @@ std::size_t advance_jogs(std::vector<Point>& path, std::size_t first, std::size_
 } // namespace
 
 std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> route,
-                               Pose truck, float lookahead, std::span<const Point> previous, std::vector<LaneChange>* changes, DrivingLine line) {
+                               Pose truck, float lookahead, std::span<const Point> previous,
+                               std::vector<LaneChange>* changes, DrivingLine line, RouteInfo* info) {
+    return RouteMatcher(map).build_trace(route, truck, lookahead, previous, changes, line, info);
+}
+
+std::vector<Point> RouteMatcher::build_trace(std::span<const NodeId> route, Pose truck, float lookahead,
+                                             std::span<const Point> previous, std::vector<LaneChange>* changes,
+                                             DrivingLine line, RouteInfo* info) {
     if (changes) changes->clear();
+    if (info) *info = {};
     if (route.empty() || lookahead <= 0) return {};
-    Match best;
-    for (std::size_t i = 1; i < route.size(); ++i) {
-        for (const auto& lane : map.outgoing(route[i - 1])) {
-            if (lane.to == route[i]) match_lane(best, lane, i, truck, previous);
+    const auto& map = map_;
+    if (!std::ranges::equal(nodes_, route)) {
+        nodes_.assign(route.begin(), route.end());
+        candidates_.clear();
+        // Keep route and lane order so ties at junctions resolve as before.
+        for (std::size_t i = 1; i < route.size(); ++i) {
+            for (const auto& lane : map.outgoing(route[i - 1])) {
+                if (lane.to != route[i] || lane.points.size() < 2) continue;
+                const auto p = lane.points.front();
+                Candidate c{&lane, i, p.x, p.x, p.z, p.z};
+                for (const auto point : lane.points) {
+                    c.min_x = std::min(c.min_x, point.x);
+                    c.max_x = std::max(c.max_x, point.x);
+                    c.min_z = std::min(c.min_z, point.z);
+                    c.max_z = std::max(c.max_z, point.z);
+                }
+                candidates_.push_back(c);
+            }
         }
+    }
+    Match best;
+    for (const auto& c : candidates_) {
+        if (truck.position.x < c.min_x - match_radius || truck.position.x > c.max_x + match_radius ||
+            truck.position.z < c.min_z - match_radius || truck.position.z > c.max_z + match_radius) continue;
+        match_lane(best, *c.lane, c.next_node, truck, previous);
     }
     // The game can begin its route at the first node ahead of the truck.
     if (!best.lane) {
@@ -614,6 +721,24 @@ std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> rout
     float first_station = distance(best.lane->points[best.segment-1], best.position);
     for (std::size_t i = 1; i < best.segment; ++i)
         first_station += distance(best.lane->points[i-1], best.lane->points[i]);
+
+    if (info) {
+        float dist = 0.0f;
+        for (std::size_t i = 0; i < steps.size(); ++i) {
+            if (i > 0 && distance(steps[i - 1].lane->points.back(), steps[i].lane->points.front()) > 6.0f &&
+                !steps[i].target) {
+                info->next_interrupt_m = std::min(info->next_interrupt_m, dist);
+                break;
+            }
+            const Point approach = i > 0 ? lane_end_dir(*steps[i - 1].lane) : road_direction(truck.forward);
+            if (!steps[i].lane->road && is_interrupting_prefab(map, *steps[i].lane, approach)) {
+                info->next_interrupt_m = std::min(info->next_interrupt_m, dist);
+                break;
+            }
+            const float step_len = (i == 0) ? std::max(0.0f, steps[i].length - first_station) : steps[i].length;
+            dist += step_len;
+        }
+    }
     // A driver who has not yet followed the suggested shift still needs a
     // continuous path from their current lateral position. Re-anchor only if
     // the deviation from the planned curve is significant.
@@ -684,6 +809,7 @@ std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> rout
             }
             continue;
         }
+        PathCursor source_lane(step.lane->points);
         for (float station = start;; station = std::min(station + 1.0f, step.length)) {
             const float before_exit = step.length - station + step.distance_to_exit;
             const bool corrected = i < corrected_steps;
@@ -691,7 +817,7 @@ std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> rout
                 ? std::clamp((correction_start - before_exit) / (correction_start - correction_settle), 0.0f, 1.0f)
                 : std::clamp(1.0f - (before_exit - step.settle) / step.shift_length, 0.0f, 1.0f);
             const float blend = corrected ? correction_fraction + (1.0f - correction_fraction) * t : t;
-            const Point source = sample(step.lane->points, station);
+            const Point source = source_lane.at(station);
             const Point target = corresponding_point(*step.lane, *step.target, station);
             const Point point = source + (target - source) * blend;
             if (i == 0 && station == start) path.front() = point;
@@ -707,6 +833,9 @@ std::vector<Point> build_trace(const MapGraph& map, std::span<const NodeId> rout
             if (station >= step.length) break;
         }
         unplanned = path.size() - 1;
+    }
+    if (info && budget > 1.0f) {
+        info->next_interrupt_m = std::min(info->next_interrupt_m, path_length(path));
     }
     std::vector<Point> visible{path.front()};
     for (std::size_t i = 1; i < path.size(); ++i)
@@ -772,12 +901,13 @@ std::vector<Point> RibbonSmoother::update(std::span<const Point> raw_path, float
     const float alpha_xz = dt > 0.0f ? 1.0f - std::exp(-dt / 0.10f) : 1.0f;
     const float alpha_y = dt > 0.0f ? 1.0f - std::exp(-dt / 0.16f) : 1.0f;
 
+    PathCursor previous(smoothed_);
     float accum = 0.0f;
     for (std::size_t i = 0; i < target.size(); ++i) {
         if (i > 0) accum += distance(target[i - 1], target[i]);
         const float prev_s = front.along + accum;
         if (prev_s <= prev_total) {
-            const Point prev_pt = sample(smoothed_, prev_s);
+            const Point prev_pt = previous.at(prev_s);
             if (distance(target[i], prev_pt) < 3.0f) {
                 target[i].x = prev_pt.x + (target[i].x - prev_pt.x) * alpha_xz;
                 target[i].y = prev_pt.y + (target[i].y - prev_pt.y) * alpha_y;
@@ -802,9 +932,11 @@ std::vector<Segment> ribbon_segments(std::span<const Point> path, float phase, s
     if (start_offset < 0.0f) start_offset += interval;
 
     std::vector<Segment> segments;
+    // A long arrow can overlap the next one, so advance the two ends separately.
+    PathCursor starts(path), ends(path);
     for (float offset = start_offset; offset + model_length - 0.01f <= total; offset += interval) {
         const float end = std::min(offset + model_length, total);
-        segments.push_back({sample(path, offset), sample(path, end), SegmentBand::blue, (offset + end) * 0.5f});
+        segments.push_back({starts.at(offset), ends.at(end), SegmentBand::blue, (offset + end) * 0.5f});
     }
     if (segments.empty()) {
         segments.push_back({sample(path, 0.0f), sample(path, total), SegmentBand::blue, total * 0.5f});

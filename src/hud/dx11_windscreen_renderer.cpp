@@ -24,6 +24,16 @@ struct alignas(16) QuadConstants {
     std::uint32_t color_space_mode; // 0 = SDR, 1 = HDR10/PQ (BT.2020), 2 = scRGB linear
 };
 
+struct alignas(16) GpuMountConstants {
+    float head_offset[3];
+    float half_width;
+    float mount_rot[4]; // (x, y, z, w)
+    float half_height;
+    float proj_center_x;
+    float proj_center_y;
+    std::uint32_t has_proj_center;
+};
+
 std::uint32_t classify_color_space(DXGI_COLOR_SPACE_TYPE color_space) {
     if (color_space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ||
         color_space == DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020) {
@@ -150,6 +160,111 @@ PSOutCoverage ps_main_coverage(PSIn input) {
 }
 )";
 
+constexpr const char* kGpuCabVsSource = R"(
+struct PSIn {
+    float4 pos : SV_POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+struct GpuCabState {
+    uint has_cab;
+    uint has_taa;
+    uint eye_aligned;
+    uint eye_forward_aligned;
+    uint config_revision;
+    float3 eye_anchor;
+    float4 view0;
+    float4 view1;
+    float4 view2;
+    float4 view3;
+    float4 clip0;
+    float4 clip1;
+    float4 clip2;
+    float4 clip3;
+    float2 taa_jitter;
+    float2 pad;
+};
+
+cbuffer GpuMountParams : register(b0) {
+    float3 head_offset;
+    float half_width;
+    float4 mount_rot; // (x, y, z, w)
+    float half_height;
+    float proj_center_x;
+    float proj_center_y;
+    uint has_proj_center;
+};
+
+StructuredBuffer<GpuCabState> g_cab_state : register(t0);
+
+float3 rotate_by_quat(float4 q, float3 v) {
+    float3 u = q.xyz;
+    float3 t = 2.0 * cross(u, v);
+    return v + q.w * t + cross(u, t);
+}
+
+PSIn vs_main_gpu_cab(uint vid : SV_VertexID) {
+    PSIn o;
+    static const float2 uvs[4] = {
+        float2(0.0, 0.0),
+        float2(1.0, 0.0),
+        float2(0.0, 1.0),
+        float2(1.0, 1.0),
+    };
+    o.uv = uvs[vid];
+    o.pos = float4(0.0, 0.0, 0.0, 0.0);
+
+    GpuCabState s = g_cab_state[0];
+    if (s.has_cab == 0u) return o;
+
+    float4 clip0 = s.clip0;
+    float4 clip1 = s.clip1;
+    float4 clip2 = s.clip2;
+    float4 clip3 = s.clip3;
+    if (s.has_taa != 0u) {
+        clip0 -= (2.0 * s.taa_jitter.x) * clip3;
+        clip1 += (2.0 * s.taa_jitter.y) * clip3;
+    }
+    if (has_proj_center != 0u) {
+        float3 vz = s.view2.xyz;
+        float inv_len2 = 1.0 / max(dot(vz, vz), 1e-8);
+        float dx = proj_center_x - dot(clip0.xyz, vz) * inv_len2;
+        float dy = proj_center_y - dot(clip1.xyz, vz) * inv_len2;
+        clip0 += dx * s.view2;
+        clip1 += dy * s.view2;
+    }
+
+    float3 anchor = s.eye_anchor + head_offset;
+    float3 corners[4] = {
+        float3(-half_width,  half_height, 0.0), // TL
+        float3( half_width,  half_height, 0.0), // TR
+        float3(-half_width, -half_height, 0.0), // BL
+        float3( half_width, -half_height, 0.0), // BR
+    };
+
+    float4 clips[4];
+    float min_x = 1e9, max_x = -1e9, min_y = 1e9, max_y = -1e9;
+    bool all_in_front = true;
+    [unroll]
+    for (int i = 0; i < 4; ++i) {
+        float3 p = anchor + rotate_by_quat(mount_rot, corners[i]);
+        float4 p4 = float4(p, 1.0);
+        clips[i] = float4(dot(clip0, p4), dot(clip1, p4), dot(clip2, p4), dot(clip3, p4));
+        if (clips[i].w <= 0.05) all_in_front = false;
+        float inv_w = 1.0 / max(clips[i].w, 0.05);
+        float nx = clips[i].x * inv_w;
+        float ny = clips[i].y * inv_w;
+        min_x = min(min_x, nx);
+        max_x = max(max_x, nx);
+        min_y = min(min_y, ny);
+        max_y = max(max_y, ny);
+    }
+    if (!all_in_front || max_x < -1.25 || min_x > 1.25 || max_y < -1.25 || min_y > 1.25) return o;
+    o.pos = clips[vid];
+    return o;
+}
+)";
+
 // Saves and restores every D3D11 pipeline state slot touched by ImGui & quad draw.
 struct D3D11StateGuard {
     ID3D11DeviceContext* ctx = nullptr;
@@ -179,6 +294,7 @@ struct D3D11StateGuard {
     UINT ps_instances_count = 256;
     UINT vs_instances_count = 256;
     ID3D11Buffer* vs_cb = nullptr;
+    ID3D11ShaderResourceView* vs_srv = nullptr;
 
     D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
     ID3D11Buffer* ib = nullptr;
@@ -202,6 +318,7 @@ struct D3D11StateGuard {
         ctx->PSGetShader(&ps, ps_instances, &ps_instances_count);
         ctx->VSGetShader(&vs, vs_instances, &vs_instances_count);
         ctx->VSGetConstantBuffers(0, 1, &vs_cb);
+        ctx->VSGetShaderResources(0, 1, &vs_srv);
         ctx->GSGetShader(&gs, nullptr, nullptr);
         ctx->IAGetPrimitiveTopology(&topology);
         ctx->IAGetIndexBuffer(&ib, &ib_format, &ib_offset);
@@ -228,6 +345,7 @@ struct D3D11StateGuard {
         ctx->VSSetShader(vs, vs_instances, vs_instances_count); if (vs) vs->Release();
         for (UINT i = 0; i < vs_instances_count; ++i) if (vs_instances[i]) vs_instances[i]->Release();
         ctx->VSSetConstantBuffers(0, 1, &vs_cb); if (vs_cb) vs_cb->Release();
+        ctx->VSSetShaderResources(0, 1, &vs_srv); if (vs_srv) vs_srv->Release();
         ctx->GSSetShader(gs, nullptr, 0); if (gs) gs->Release();
 
         ctx->IASetPrimitiveTopology(topology);
@@ -276,6 +394,11 @@ bool Dx11WindscreenRenderer::init(ID3D11Device* device, ID3D11DeviceContext* con
     }
 
     ImGui::SetCurrentContext(prev_ctx);
+    minimap_renderer_.init(device_.Get(), context_.Get(), error);
+    driving_line_renderer_.init(device_.Get(), context_.Get(), error);
+    if (pending_minimap_) {
+        minimap_renderer_.upload_static_roads(*pending_minimap_);
+    }
     initialized_ = true;
     return true;
 }
@@ -292,17 +415,21 @@ void Dx11WindscreenRenderer::shutdown() {
         imgui_ctx_ = nullptr;
     }
 
+    driving_line_renderer_.shutdown();
+    minimap_renderer_.shutdown();
     cached_backbuffer_rtv_.Reset();
     cached_backbuffer_.Reset();
     hud_srv_.Reset();
     hud_rtv_.Reset();
     hud_texture_.Reset();
     quad_vs_.Reset();
+    quad_vs_gpu_cab_.Reset();
     quad_ps_.Reset();
     quad_ps_coverage_.Reset();
     quad_layout_.Reset();
     quad_vb_.Reset();
     quad_cb_.Reset();
+    mount_cb_.Reset();
     sampler_.Reset();
     blend_state_.Reset();
     rasterizer_state_.Reset();
@@ -315,6 +442,13 @@ void Dx11WindscreenRenderer::shutdown() {
 void Dx11WindscreenRenderer::on_before_resize() {
     cached_backbuffer_rtv_.Reset();
     cached_backbuffer_.Reset();
+}
+
+void Dx11WindscreenRenderer::set_minimap(const Minimap* minimap) {
+    pending_minimap_ = minimap;
+    if (initialized_ && minimap) {
+        minimap_renderer_.upload_static_roads(*minimap);
+    }
 }
 
 bool Dx11WindscreenRenderer::create_offscreen_target(std::string* error) {
@@ -338,12 +472,17 @@ bool Dx11WindscreenRenderer::create_offscreen_target(std::string* error) {
 }
 
 bool Dx11WindscreenRenderer::create_quad_pipeline(std::string* error) {
-    Microsoft::WRL::ComPtr<ID3DBlob> vs_blob, ps_blob, ps_cov_blob, err_blob;
+    Microsoft::WRL::ComPtr<ID3DBlob> vs_blob, vs_gpu_blob, ps_blob, ps_cov_blob, err_blob;
     const std::size_t src_len = std::strlen(kQuadShaderSource);
 
     if (FAILED(D3DCompile(kQuadShaderSource, src_len, "hud_quad.hlsl", nullptr, nullptr,
                           "vs_main", "vs_4_0", 0, 0, &vs_blob, &err_blob))) {
         if (error) *error = err_blob ? static_cast<const char*>(err_blob->GetBufferPointer()) : "VS compile failed";
+        return false;
+    }
+    if (FAILED(D3DCompile(kGpuCabVsSource, std::strlen(kGpuCabVsSource), "hud_gpu_cab_vs.hlsl", nullptr, nullptr,
+                          "vs_main_gpu_cab", "vs_5_0", 0, 0, &vs_gpu_blob, &err_blob))) {
+        if (error) *error = err_blob ? static_cast<const char*>(err_blob->GetBufferPointer()) : "GPU cab VS compile failed";
         return false;
     }
     if (FAILED(D3DCompile(kQuadShaderSource, src_len, "hud_quad.hlsl", nullptr, nullptr,
@@ -357,6 +496,7 @@ bool Dx11WindscreenRenderer::create_quad_pipeline(std::string* error) {
         return false;
     }
     if (FAILED(device_->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &quad_vs_)) ||
+        FAILED(device_->CreateVertexShader(vs_gpu_blob->GetBufferPointer(), vs_gpu_blob->GetBufferSize(), nullptr, &quad_vs_gpu_cab_)) ||
         FAILED(device_->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nullptr, &quad_ps_)) ||
         FAILED(device_->CreatePixelShader(ps_cov_blob->GetBufferPointer(), ps_cov_blob->GetBufferSize(), nullptr, &quad_ps_coverage_))) {
         if (error) *error = "Failed to create HUD quad shaders";
@@ -389,6 +529,16 @@ bool Dx11WindscreenRenderer::create_quad_pipeline(std::string* error) {
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     if (FAILED(device_->CreateBuffer(&cbd, nullptr, &quad_cb_))) {
         if (error) *error = "Failed to create HUD constant buffer";
+        return false;
+    }
+
+    D3D11_BUFFER_DESC mcbd{};
+    mcbd.ByteWidth = sizeof(GpuMountConstants);
+    mcbd.Usage = D3D11_USAGE_DYNAMIC;
+    mcbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    mcbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(device_->CreateBuffer(&mcbd, nullptr, &mount_cb_))) {
+        if (error) *error = "Failed to create HUD mount constant buffer";
         return false;
     }
 
@@ -428,21 +578,25 @@ bool Dx11WindscreenRenderer::create_quad_pipeline(std::string* error) {
     return true;
 }
 
-bool Dx11WindscreenRenderer::render_to_rtv(ID3D11RenderTargetView* backbuffer_rtv,
-                                           UINT width, UINT height,
-                                           const HudFrameState& state,
-                                           const ProjectedQuad& quad,
-                                           float opacity,
-                                           ID3D11RenderTargetView* ui_coverage_rtv,
-                                           DXGI_COLOR_SPACE_TYPE color_space,
-                                           const HudPalette& palette) {
-    if (!initialized_ || !backbuffer_rtv || !state.active || !quad.visible || width == 0 || height == 0) {
-        return false;
-    }
+namespace {
+struct MinimapCallbackContext {
+    Dx11MinimapRenderer* renderer = nullptr;
+    const HudFrameState* state = nullptr;
+    const HudPalette* palette = nullptr;
+};
 
-    D3D11StateGuard guard(context_.Get());
+void minimap_imgui_callback(const ImDrawList*, const ImDrawCmd* cmd) {
+    const auto* ctx = static_cast<const MinimapCallbackContext*>(cmd->UserCallbackData);
+    if (!ctx || !ctx->renderer || !ctx->state || !ctx->palette) return;
+    const auto& gm = ctx->state->gpu_minimap;
+    std::span<const Vec2> route;
+    if (gm.route_xz) route = *gm.route_xz;
+    ctx->renderer->render(gm.truck_x, gm.truck_z, gm.fwd_x, gm.fwd_z,
+                          route, *ctx->palette, ctx->state->dynamics.brightness);
+}
+} // namespace
 
-    // --- Pass 1: Render 2D avionics/racing symbology into offscreen 1280x720 RGBA texture ---
+void Dx11WindscreenRenderer::render_offscreen_pass(const HudFrameState& state, const HudPalette& palette) {
     ImGuiContext* prev_ctx = ImGui::GetCurrentContext();
     ImGui::SetCurrentContext(imgui_ctx_);
 
@@ -450,9 +604,14 @@ bool Dx11WindscreenRenderer::render_to_rtv(ID3D11RenderTargetView* backbuffer_rt
     io.DisplaySize = ImVec2(static_cast<float>(kHudCanvasWidth), static_cast<float>(kHudCanvasHeight));
     io.DeltaTime = 1.0f / 60.0f;
 
+    MinimapCallbackContext mm_ctx{&minimap_renderer_, &state, &palette};
+    const bool use_gpu_minimap = state.gpu_minimap.valid && (minimap_renderer_.has_static_roads() || state.gpu_minimap.route_xz);
+
     ImGui_ImplDX11_NewFrame();
     ImGui::NewFrame();
-    paint_hud_canvas(ImGui::GetBackgroundDrawList(), state, fonts_, palette);
+    paint_hud_canvas(ImGui::GetBackgroundDrawList(), state, fonts_, palette,
+                     use_gpu_minimap ? &minimap_imgui_callback : nullptr,
+                     use_gpu_minimap ? &mm_ctx : nullptr);
     ImGui::Render();
 
     const float clear_rgba[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -468,20 +627,48 @@ bool Dx11WindscreenRenderer::render_to_rtv(ID3D11RenderTargetView* backbuffer_rt
 
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     ImGui::SetCurrentContext(prev_ctx);
+}
 
-    // --- Pass 2: Composite offscreen texture onto 3D windscreen quad in game viewport ---
-    // Quad triangle strip order: TL(0), TR(1), BL(3), BR(2).
-    const std::array<QuadVertex, 4> verts{{
-        {quad.clip_vertices[0].x, quad.clip_vertices[0].y, quad.clip_vertices[0].z, quad.clip_vertices[0].w, 0.0f, 0.0f},
-        {quad.clip_vertices[1].x, quad.clip_vertices[1].y, quad.clip_vertices[1].z, quad.clip_vertices[1].w, 1.0f, 0.0f},
-        {quad.clip_vertices[3].x, quad.clip_vertices[3].y, quad.clip_vertices[3].z, quad.clip_vertices[3].w, 0.0f, 1.0f},
-        {quad.clip_vertices[2].x, quad.clip_vertices[2].y, quad.clip_vertices[2].z, quad.clip_vertices[2].w, 1.0f, 1.0f},
-    }};
-
+bool Dx11WindscreenRenderer::composite_quad_pass(ID3D11RenderTargetView* backbuffer_rtv,
+                                                 UINT width, UINT height,
+                                                 const ProjectedQuad* cpu_quad,
+                                                 const GpuCabProjectionInput* gpu_cab,
+                                                 float opacity,
+                                                 ID3D11RenderTargetView* ui_coverage_rtv,
+                                                 DXGI_COLOR_SPACE_TYPE color_space) {
     D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (FAILED(context_->Map(quad_vb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
-    std::memcpy(mapped.pData, verts.data(), sizeof(verts));
-    context_->Unmap(quad_vb_.Get(), 0);
+    if (gpu_cab) {
+        if (!gpu_cab->cab_state_srv) return false;
+        if (FAILED(context_->Map(mount_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+        const Quat q = quat_from_euler_yxz(gpu_cab->mount.yaw_rad, gpu_cab->mount.pitch_rake_rad, 0.0f);
+        GpuMountConstants mc{};
+        mc.head_offset[0] = gpu_cab->mount.head_relative_offset.x;
+        mc.head_offset[1] = gpu_cab->mount.head_relative_offset.y;
+        mc.head_offset[2] = gpu_cab->mount.head_relative_offset.z;
+        mc.half_width = gpu_cab->mount.width_m * 0.5f;
+        mc.mount_rot[0] = q.x;
+        mc.mount_rot[1] = q.y;
+        mc.mount_rot[2] = q.z;
+        mc.mount_rot[3] = q.w;
+        mc.half_height = gpu_cab->mount.height_m * 0.5f;
+        mc.proj_center_x = gpu_cab->proj_center_x;
+        mc.proj_center_y = gpu_cab->proj_center_y;
+        mc.has_proj_center = gpu_cab->has_proj_center ? 1u : 0u;
+        std::memcpy(mapped.pData, &mc, sizeof(mc));
+        context_->Unmap(mount_cb_.Get(), 0);
+    } else if (cpu_quad) {
+        const std::array<QuadVertex, 4> verts{{
+            {cpu_quad->clip_vertices[0].x, cpu_quad->clip_vertices[0].y, cpu_quad->clip_vertices[0].z, cpu_quad->clip_vertices[0].w, 0.0f, 0.0f},
+            {cpu_quad->clip_vertices[1].x, cpu_quad->clip_vertices[1].y, cpu_quad->clip_vertices[1].z, cpu_quad->clip_vertices[1].w, 1.0f, 0.0f},
+            {cpu_quad->clip_vertices[3].x, cpu_quad->clip_vertices[3].y, cpu_quad->clip_vertices[3].z, cpu_quad->clip_vertices[3].w, 0.0f, 1.0f},
+            {cpu_quad->clip_vertices[2].x, cpu_quad->clip_vertices[2].y, cpu_quad->clip_vertices[2].z, cpu_quad->clip_vertices[2].w, 1.0f, 1.0f},
+        }};
+        if (FAILED(context_->Map(quad_vb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+        std::memcpy(mapped.pData, verts.data(), sizeof(verts));
+        context_->Unmap(quad_vb_.Get(), 0);
+    } else {
+        return false;
+    }
 
     if (FAILED(context_->Map(quad_cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
     QuadConstants c{};
@@ -509,14 +696,25 @@ bool Dx11WindscreenRenderer::render_to_rtv(ID3D11RenderTargetView* backbuffer_rt
     context_->OMSetDepthStencilState(depth_state_.Get(), 0);
     context_->RSSetState(rasterizer_state_.Get());
 
-    UINT stride = sizeof(QuadVertex);
-    UINT offset = 0;
-    ID3D11Buffer* vb = quad_vb_.Get();
-    context_->IASetInputLayout(quad_layout_.Get());
-    context_->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-
-    context_->VSSetShader(quad_vs_.Get(), nullptr, 0);
+    if (gpu_cab) {
+        context_->IASetInputLayout(nullptr);
+        ID3D11Buffer* null_vb = nullptr;
+        UINT zero = 0;
+        context_->IASetVertexBuffers(0, 1, &null_vb, &zero, &zero);
+        context_->VSSetShader(quad_vs_gpu_cab_.Get(), nullptr, 0);
+        ID3D11Buffer* mcb = mount_cb_.Get();
+        context_->VSSetConstantBuffers(0, 1, &mcb);
+        ID3D11ShaderResourceView* cab_srv = gpu_cab->cab_state_srv;
+        context_->VSSetShaderResources(0, 1, &cab_srv);
+    } else {
+        UINT stride = sizeof(QuadVertex);
+        UINT offset = 0;
+        ID3D11Buffer* vb = quad_vb_.Get();
+        context_->IASetInputLayout(quad_layout_.Get());
+        context_->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+        context_->VSSetShader(quad_vs_.Get(), nullptr, 0);
+    }
     context_->GSSetShader(nullptr, nullptr, 0);
     context_->PSSetShader(ui_coverage_rtv ? quad_ps_coverage_.Get() : quad_ps_.Get(), nullptr, 0);
 
@@ -529,19 +727,49 @@ bool Dx11WindscreenRenderer::render_to_rtv(ID3D11RenderTargetView* backbuffer_rt
 
     context_->Draw(4, 0);
 
-    // Unbind SRV so next frame's offscreen RTV bind doesn't trigger a D3D11 debug warning.
     ID3D11ShaderResourceView* null_srv = nullptr;
     context_->PSSetShaderResources(0, 1, &null_srv);
+    if (gpu_cab) {
+        context_->VSSetShaderResources(0, 1, &null_srv);
+    }
     return true;
 }
 
-bool Dx11WindscreenRenderer::render_to_swapchain(IDXGISwapChain* swap_chain,
-                                                 const HudFrameState& state,
-                                                 const ProjectedQuad& quad,
-                                                 float opacity, std::string* error,
-                                                 ID3D11RenderTargetView* ui_coverage_rtv,
-                                                 DXGI_COLOR_SPACE_TYPE color_space,
-                                                 const HudPalette& palette) {
+bool Dx11WindscreenRenderer::render_to_rtv(ID3D11RenderTargetView* backbuffer_rtv,
+                                           UINT width, UINT height,
+                                           const HudFrameState& state,
+                                           const ProjectedQuad& quad,
+                                           float opacity,
+                                           ID3D11RenderTargetView* ui_coverage_rtv,
+                                           DXGI_COLOR_SPACE_TYPE color_space,
+                                           const HudPalette& palette) {
+    if (!initialized_ || !backbuffer_rtv || !state.active || !quad.visible || width == 0 || height == 0) {
+        return false;
+    }
+
+    D3D11StateGuard guard(context_.Get());
+    render_offscreen_pass(state, palette);
+    return composite_quad_pass(backbuffer_rtv, width, height, &quad, nullptr, opacity, ui_coverage_rtv, color_space);
+}
+
+bool Dx11WindscreenRenderer::render_to_rtv_gpu_cab(ID3D11RenderTargetView* backbuffer_rtv,
+                                                   UINT width, UINT height,
+                                                   const HudFrameState& state,
+                                                   const GpuCabProjectionInput& gpu_cab,
+                                                   float opacity,
+                                                   ID3D11RenderTargetView* ui_coverage_rtv,
+                                                   DXGI_COLOR_SPACE_TYPE color_space,
+                                                   const HudPalette& palette) {
+    if (!initialized_ || !backbuffer_rtv || !state.active || !gpu_cab.cab_state_srv || width == 0 || height == 0) {
+        return false;
+    }
+
+    D3D11StateGuard guard(context_.Get());
+    render_offscreen_pass(state, palette);
+    return composite_quad_pass(backbuffer_rtv, width, height, nullptr, &gpu_cab, opacity, ui_coverage_rtv, color_space);
+}
+
+bool Dx11WindscreenRenderer::ensure_swapchain_rtv(IDXGISwapChain* swap_chain, UINT& width, UINT& height, std::string* error) {
     if (!swap_chain) return false;
 
     DXGI_SWAP_CHAIN_DESC desc{};
@@ -549,6 +777,8 @@ bool Dx11WindscreenRenderer::render_to_swapchain(IDXGISwapChain* swap_chain,
         if (error) *error = "Could not read HUD swapchain description";
         return false;
     }
+    width = desc.BufferDesc.Width;
+    height = desc.BufferDesc.Height;
 
     if (!initialized_) {
         Microsoft::WRL::ComPtr<ID3D11Device> dev;
@@ -582,13 +812,54 @@ bool Dx11WindscreenRenderer::render_to_swapchain(IDXGISwapChain* swap_chain,
             return false;
         }
     }
+    return true;
+}
 
-    if (!render_to_rtv(cached_backbuffer_rtv_.Get(), desc.BufferDesc.Width, desc.BufferDesc.Height,
+bool Dx11WindscreenRenderer::render_to_swapchain(IDXGISwapChain* swap_chain,
+                                                 const HudFrameState& state,
+                                                 const ProjectedQuad& quad,
+                                                 float opacity, std::string* error,
+                                                 ID3D11RenderTargetView* ui_coverage_rtv,
+                                                 DXGI_COLOR_SPACE_TYPE color_space,
+                                                 const HudPalette& palette) {
+    UINT width = 0, height = 0;
+    if (!ensure_swapchain_rtv(swap_chain, width, height, error)) return false;
+    if (!render_to_rtv(cached_backbuffer_rtv_.Get(), width, height,
                        state, quad, opacity, ui_coverage_rtv, color_space, palette)) {
         if (error) *error = "HUD render pass failed";
         return false;
     }
     return true;
+}
+
+bool Dx11WindscreenRenderer::render_to_swapchain_gpu_cab(IDXGISwapChain* swap_chain,
+                                                         const HudFrameState& state,
+                                                         const GpuCabProjectionInput& gpu_cab,
+                                                         float opacity, std::string* error,
+                                                         ID3D11RenderTargetView* ui_coverage_rtv,
+                                                         DXGI_COLOR_SPACE_TYPE color_space,
+                                                         const HudPalette& palette) {
+    UINT width = 0, height = 0;
+    if (!ensure_swapchain_rtv(swap_chain, width, height, error)) return false;
+    if (!render_to_rtv_gpu_cab(cached_backbuffer_rtv_.Get(), width, height,
+                               state, gpu_cab, opacity, ui_coverage_rtv, color_space, palette)) {
+        if (error) *error = "HUD GPU cab render pass failed";
+        return false;
+    }
+    return true;
+}
+
+bool Dx11WindscreenRenderer::render_driving_line_to_swapchain(IDXGISwapChain* swap_chain,
+                                                              const DrivingLineFrame& frame,
+                                                              const CameraSnapshot& camera,
+                                                              const SceneDepthSnapshot& depth,
+                                                              std::string* error,
+                                                              ID3D11RenderTargetView* ui_coverage_rtv,
+                                                              DXGI_COLOR_SPACE_TYPE color_space) {
+    UINT width = 0, height = 0;
+    if (!ensure_swapchain_rtv(swap_chain, width, height, error)) return false;
+    return driving_line_renderer_.render_to_rtv(cached_backbuffer_rtv_.Get(), width, height,
+                                                frame, camera, depth, ui_coverage_rtv, color_space);
 }
 
 } // namespace hud

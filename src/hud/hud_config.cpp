@@ -20,13 +20,12 @@ namespace {
 constexpr float kDegToRad = std::numbers::pi_v<float> / 180.0f;
 
 using satnav::AntiFatigueConfig;
-enum class AntiFatigueGroup { shared, cutout, cadence, monotony, drift };
+using satnav::CruiseTransformConfig;
+using satnav::CruiseTransformMode;
+enum class AntiFatigueGroup { shared, drift };
 constexpr const char* fatigue_group_headings[] = {
-    "Anti-fatigue — master and shared speed settings",
-    "Anti-fatigue — near-hood cutout",
-    "Anti-fatigue — rhythmic cruise cadence",
-    "Anti-fatigue — monotony runway pulse",
-    "Anti-fatigue — lane-drift alert",
+    "Anti-fatigue — master and shared speed settings\n; 防疲劳 — 总开关与共享速度设置",
+    "Anti-fatigue — lane-drift alert\n; 防疲劳 — 车道偏离警告",
 };
 
 struct AntiFatigueToggle {
@@ -36,11 +35,8 @@ struct AntiFatigueToggle {
     AntiFatigueGroup group;
 };
 constexpr AntiFatigueToggle fatigue_toggles[] = {
-    {"anti_fatigue", &AntiFatigueConfig::enabled, "Anti-fatigue master switch (1 = on, 0 = off).", AntiFatigueGroup::shared},
-    {"near_cutout", &AntiFatigueConfig::near_cutout, "Hide near-hood cruise arrows at highway speed.", AntiFatigueGroup::cutout},
-    {"cruise_cadence", &AntiFatigueConfig::cruise_cadence, "Group straight cruise arrows into a repeating pattern.", AntiFatigueGroup::cadence},
-    {"monotony_pulse", &AntiFatigueConfig::monotony_pulse, "Runway pulse after sustained straight cruise.", AntiFatigueGroup::monotony},
-    {"lane_drift_alert", &AntiFatigueConfig::lane_drift_alert, "Glow flows toward the trace during unsignaled lane drift.", AntiFatigueGroup::drift},
+    {"anti_fatigue", &AntiFatigueConfig::enabled, "Anti-fatigue master switch (1 = on, 0 = off).\n; 防疲劳总开关（1 = 开，0 = 关）。", AntiFatigueGroup::shared},
+    {"lane_drift_alert", &AntiFatigueConfig::lane_drift_alert, "Glow flows toward the trace during unsignaled lane drift.\n; 未打转向灯发生车道偏离时，光效向引导线汇聚。", AntiFatigueGroup::drift},
 };
 
 struct AntiFatigueNumber {
@@ -51,30 +47,40 @@ struct AntiFatigueNumber {
     AntiFatigueGroup group;
 };
 constexpr AntiFatigueNumber fatigue_numbers[] = {
-    {"near_cutout_m", &AntiFatigueConfig::near_cutout_m, 0.0f, "Near-hood cutout distance in meters.", AntiFatigueGroup::cutout},
-    {"spacing_speed_mps", &AntiFatigueConfig::spacing_speed_mps, 0.001f, "Speed above which cutout and cadence apply (m/s).", AntiFatigueGroup::shared},
-    {"cruise_speed_mps", &AntiFatigueConfig::cruise_speed_mps, 0.001f, "Minimum pulse and drift alert speed (m/s).", AntiFatigueGroup::shared},
-    {"monotony_trigger_s", &AntiFatigueConfig::monotony_trigger_s, 0.001f, "Continuous straight cruise required, in seconds.", AntiFatigueGroup::monotony},
-    {"pulse_speed_mps", &AntiFatigueConfig::pulse_speed_mps, 0.001f, "Forward runway pulse speed (m/s).", AntiFatigueGroup::monotony},
-    {"pulse_period_s", &AntiFatigueConfig::pulse_period_s, 0.001f, "Seconds between runway pulse launches.", AntiFatigueGroup::monotony},
-    {"drift_threshold_m", &AntiFatigueConfig::drift_threshold_m, 0.001f, "Lateral displacement that triggers a drift alert (m).", AntiFatigueGroup::drift},
-    {"drift_clear_m", &AntiFatigueConfig::drift_clear_m, 0.001f, "Lateral displacement below which an alert clears (m).", AntiFatigueGroup::drift},
-    {"drift_debounce_s", &AntiFatigueConfig::drift_debounce_s, 0.0f, "Seconds of continuous drift before alerting.", AntiFatigueGroup::drift},
-    {"drift_glow_distance_m", &AntiFatigueConfig::drift_glow_distance_m, 0.001f, "Distance ahead covered by the drift glow (m).", AntiFatigueGroup::drift},
-    {"drift_glow_period_s", &AntiFatigueConfig::drift_glow_period_s, 0.001f, "Seconds for each inward glow sweep.", AntiFatigueGroup::drift},
+    {"cruise_speed_mps", &AntiFatigueConfig::cruise_speed_mps, 0.001f, "Minimum drift alert speed (m/s).\n; 车道偏离警告的最低车速（米/秒）。", AntiFatigueGroup::shared},
+    {"drift_threshold_m", &AntiFatigueConfig::drift_threshold_m, 0.001f, "Lateral displacement that triggers a drift alert (m).\n; 触发车道偏离警告的横向位移（米）。", AntiFatigueGroup::drift},
+    {"drift_clear_m", &AntiFatigueConfig::drift_clear_m, 0.001f, "Lateral displacement below which an alert clears (m).\n; 解除车道偏离警告的横向位移阈值（米）。", AntiFatigueGroup::drift},
+    {"drift_debounce_s", &AntiFatigueConfig::drift_debounce_s, 0.0f, "Seconds of continuous drift before alerting.\n; 触发警告前持续偏离的时间（秒）。", AntiFatigueGroup::drift},
+    {"drift_glow_distance_m", &AntiFatigueConfig::drift_glow_distance_m, 0.001f, "Distance ahead covered by the drift glow (m).\n; 车道偏离警告光效向前覆盖的距离（米）。", AntiFatigueGroup::drift},
+    {"drift_glow_period_s", &AntiFatigueConfig::drift_glow_period_s, 0.001f, "Seconds for each inward glow sweep.\n; 每次光效向内扫过的周期（秒）。", AntiFatigueGroup::drift},
 };
 
-struct AntiFatigueCount {
-    const char* key;
-    int AntiFatigueConfig::*value;
-    const char* comment;
-    AntiFatigueGroup group;
-};
-constexpr AntiFatigueCount fatigue_counts[] = {
-    {"cadence_draw", &AntiFatigueConfig::cadence_draw, "Number of consecutive arrows drawn per group [1 .. 100].", AntiFatigueGroup::cadence},
-    {"cadence_skip", &AntiFatigueConfig::cadence_skip, "Number of consecutive arrows skipped per group [1 .. 100].", AntiFatigueGroup::cadence},
-};
-constexpr std::size_t fatigue_key_count = std::size(fatigue_toggles) + std::size(fatigue_numbers) + std::size(fatigue_counts);
+constexpr std::size_t fatigue_key_count = std::size(fatigue_toggles) + std::size(fatigue_numbers);
+constexpr std::size_t cruise_transform_key_count = 13;
+
+const char* format_cruise_mode(CruiseTransformMode mode) {
+    switch (mode) {
+    case CruiseTransformMode::unzip: return "unzip";
+    case CruiseTransformMode::condense: return "condense";
+    case CruiseTransformMode::split_wing:
+    default: return "split_wing";
+    }
+}
+
+bool parse_cruise_mode(std::string_view v, CruiseTransformMode& out) {
+    if (v == "split_wing") { out = CruiseTransformMode::split_wing; return true; }
+    if (v == "unzip") { out = CruiseTransformMode::unzip; return true; }
+    if (v == "condense") { out = CruiseTransformMode::condense; return true; }
+    return false;
+}
+
+bool is_retired_driving_line_key(std::string_view key) {
+    return key == "drift_flash_hz" || key == "audio_pulse_duration_s" ||
+           key == "near_cutout" || key == "near_cutout_m" || key == "spacing_speed_mps" ||
+           key == "cruise_cadence" || key == "cadence_draw" || key == "cadence_skip" ||
+           key == "monotony_pulse" || key == "monotony_trigger_s" ||
+           key == "pulse_speed_mps" || key == "pulse_period_s";
+}
 
 std::string_view trim_view(std::string_view s) {
     const auto is_space = [](unsigned char c) { return std::isspace(c) != 0; };
@@ -200,6 +206,18 @@ void clamp_hud_config(HudConfig& cfg) {
     cfg.pitch_deg = std::clamp(cfg.pitch_deg, -45.0f, 45.0f);
     cfg.yaw_deg = std::clamp(cfg.yaw_deg, -45.0f, 45.0f);
     cfg.opacity = std::clamp(cfg.opacity, 0.0f, 1.0f);
+
+    auto& ct = cfg.driving_line.anti_fatigue.cruise_transform;
+    ct.cruise_speed_mps = std::clamp(ct.cruise_speed_mps, 1.0f, 100.0f);
+    ct.enter_delay_s = std::clamp(ct.enter_delay_s, 0.0f, 30.0f);
+    ct.steering_threshold = std::clamp(ct.steering_threshold, 0.01f, 1.0f);
+    ct.interrupt_lookahead_m = std::clamp(ct.interrupt_lookahead_m, 0.0f, 400.0f);
+    ct.wave_speed_mps = std::clamp(ct.wave_speed_mps, 5.0f, 500.0f);
+    ct.transition_s = std::clamp(ct.transition_s, 0.05f, 5.0f);
+    ct.split_offset_m = std::clamp(ct.split_offset_m, 0.0f, 5.0f);
+    ct.wing_roll_deg = std::clamp(ct.wing_roll_deg, -60.0f, 60.0f);
+    ct.condense_stride = std::clamp(ct.condense_stride, 2, 30);
+    ct.condense_lift_m = std::clamp(ct.condense_lift_m, 0.0f, 1.0f);
 }
 
 std::string format_hud_config(const HudConfig& cfg) {
@@ -209,14 +227,20 @@ std::string format_hud_config(const HudConfig& cfg) {
     std::ostringstream oss;
     oss.imbue(std::locale::classic());
     oss << std::fixed;
-    oss << "; ETS2 SatNav 挡风玻璃 HUD 设置。\n"
+    oss << "; ETS2 SatNav Windscreen HUD settings.\n"
+        << "; ETS2 SatNav 挡风玻璃 HUD 设置。\n"
+        << "; Changes saved to this file auto-reload while driving.\n"
         << "; 驾驶过程中保存此文件，设置将自动重新加载。\n"
+        << "; In-game adjustment hotkeys: Ctrl+Alt+Arrows (X/Y offset),\n"
         << "; 游戏内调整快捷键：Ctrl+Alt+方向键（横向/纵向偏移），\n"
+        << "; Ctrl+Alt+PageUp/PageDown (distance), Ctrl+Alt+Plus/Minus (scale), Ctrl+Alt+0 (reset).\n"
         << "; Ctrl+Alt+PageUp/PageDown（距离），Ctrl+Alt+加号/减号（缩放），Ctrl+Alt+0（重置）。\n"
         << "\n"
         << "[hud]\n"
+        << "; Enable or disable the windscreen HUD (1 = on, 0 = off)\n"
         << "; 启用或禁用挡风玻璃 HUD（1 = 开，0 = 关）\n"
         << "enabled = " << (clamped.enabled ? 1 : 0) << "\n"
+        << "; HUD element visibility (1 = shown, 0 = hidden).\n"
         << "; 姿态 HUD 元素的显示状态（1 = 显示，0 = 隐藏）\n"
         << "show_roll = " << (clamped.visibility.show_roll ? 1 : 0) << "\n"
         << "show_pitch = " << (clamped.visibility.show_pitch ? 1 : 0) << "\n"
@@ -225,22 +249,30 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "show_flight_path_marker = " << (clamped.visibility.show_flight_path_marker ? 1 : 0) << "\n"
         << "show_boresight = " << (clamped.visibility.show_boresight ? 1 : 0) << "\n"
         << "show_combiner_brackets = " << (clamped.visibility.show_combiner_brackets ? 1 : 0) << "\n"
+        << "; Uniform size multiplier applied to 0.44m x 0.2475m [0.25 .. 3.0]\n"
         << "; 基准尺寸为 0.44 米 × 0.2475 米的等比缩放倍率 [0.25 .. 3.0]\n"
         << "scale = " << std::setprecision(2) << clamped.scale << "\n"
+        << "; Horizontal offset in meters relative to driver eye (- left, + right) [-1.0 .. 1.0]\n"
         << "; 相对于驾驶员视点的水平偏移，单位为米（负值向左，正值向右）[-1.0 .. 1.0]\n"
         << "offset_x_m = " << std::setprecision(3) << clamped.offset_x_m << "\n"
+        << "; Vertical offset in meters relative to driver eye (- down, + up) [-0.8 .. 0.8]\n"
         << "; 相对于驾驶员视点的垂直偏移，单位为米（负值向下，正值向上）[-0.8 .. 0.8]\n"
         << "offset_y_m = " << std::setprecision(3) << clamped.offset_y_m << "\n"
+        << "; Forward distance in meters ahead of driver eye [0.30 .. 3.0]\n"
         << "; 距离驾驶员视点的前向距离，单位为米 [0.30 .. 3.0]\n"
         << "distance_m = " << std::setprecision(3) << clamped.distance_m << "\n"
+        << "; Vertical rake tilt in degrees [-45 .. 45]\n"
         << "; 垂直倾斜角度，单位为度 [-45 .. 45]\n"
         << "pitch_deg = " << std::setprecision(1) << clamped.pitch_deg << "\n"
+        << "; Horizontal yaw angle in degrees [-45 .. 45]\n"
         << "; 水平偏转角度，单位为度 [-45 .. 45]\n"
         << "yaw_deg = " << std::setprecision(1) << clamped.yaw_deg << "\n"
+        << "; HUD opacity [0.0 .. 1.0]\n"
         << "; HUD 不透明度 [0.0 .. 1.0]\n"
         << "opacity = " << std::setprecision(2) << clamped.opacity << "\n"
         << "\n"
         << "[hud.colors]\n"
+        << "; Hex RGB colors (#RRGGBB). If only primary is set, omitted primary_dim/shadow/glass_fill auto-tint from it.\n"
         << "; 十六进制 RGB 颜色（#RRGGBB）。若仅设置 primary，缺省的 primary_dim/shadow/glass_fill 将根据它自动配色。\n"
         << "primary = " << format_hex_color(clamped.palette.primary) << "\n"
         << "primary_dim = " << format_hex_color(clamped.palette.primary_dim) << "\n"
@@ -251,26 +283,51 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "shadow = " << format_hex_color(clamped.palette.shadow) << "\n"
         << "glass_fill = " << format_hex_color(clamped.palette.glass_fill) << "\n\n"
         << "[driving_line]\n"
+        << "; Minimum approach distance in meters, extended to 10 seconds at speed.\n"
         << "; 最小提前引导距离，单位为米，高速行驶时延长至 10 秒行程。\n"
         << "lead_distance_m = " << clamped.driving_line.lead_distance_m << "\n"
+        << "; Distance traveled while moving diagonally into the required lane.\n"
         << "; 斜向驶入目标车道时行驶的距离。\n"
         << "lane_change_distance_m = " << clamped.driving_line.lane_change_distance_m << "\n"
+        << "; Arrow length presets in meters (0.45, 0.90, 1.35 and 1.80).\n"
         << "; 箭头长度预设，单位为米（0.45、0.90、1.35、1.80）。\n"
         << "arrow_length_m = " << clamped.driving_line.arrow_length_m << "\n"
+        << "; Arrow spacing in meters (minimum 0.50).\n"
         << "; 箭头间距，单位为米（最小值 0.50）。\n"
         << "arrow_interval_m = " << std::setprecision(3) << clamped.driving_line.arrow_interval_m << "\n"
-        << "; 外部音频低音驱动箭头发光（1 = 开，0 = 关），不包含游戏自身音频。\n"
+        << "; React to shared-mode external Windows bass beats, excluding ETS2's own sound (1 = on, 0 = off).\n"
+        << "; 外部音频低音节拍驱动光斑脉冲（1 = 开，0 = 关），不包含游戏自身音频。\n"
         << "audio_reactive = " << (clamped.driving_line.audio_reactive ? 1 : 0) << "\n"
-        << "; 低音触发灵敏度倍率（1.0 为默认值）。\n"
+        << "; Bass beat trigger sensitivity multiplier (1.0 = default).\n"
+        << "; 低音节拍触发灵敏度倍率（1.0 为默认值）。\n"
         << "audio_sensitivity = " << clamped.driving_line.audio_sensitivity << "\n"
+        << "; Low-pass frequency in Hz [20 .. 400]; smaller values focus on deeper bass.\n"
         << "; 低通滤波截止频率（赫兹）[20 .. 400]，越低越专注于深低音。\n"
         << "audio_bass_cutoff_hz = " << clamped.driving_line.audio_bass_cutoff_hz << "\n"
-        << "; 光波发光和抬升的强度倍率（0 = 关闭视觉效果，1.0 为默认值）。\n"
+        << "; Master audio visual multiplier (0 = off, 1.0 = default).\n"
+        << "; 音频视觉效果总强度倍率（0 = 关闭，1.0 为默认值）。\n"
         << "audio_intensity = " << clamped.driving_line.audio_intensity << "\n"
-        << "; 每次低音脉冲的衰减时间（秒）[0.05 .. 2.0]。\n"
-        << "audio_pulse_duration_s = " << clamped.driving_line.audio_pulse_duration_s << "\n"
-        << "; 相对于行驶中卡车的光波前进速度，单位为米/秒。\n"
-        << "audio_wave_speed_mps = " << clamped.driving_line.audio_wave_speed_mps << "\n";
+        << "; Arrow glow multiplier (0 = off, 1.0 = default).\n"
+        << "; 箭头发光强度倍率（0 = 关闭，1.0 为默认值）。\n"
+        << "audio_glow_intensity = " << clamped.driving_line.audio_glow_intensity << "\n"
+        << "; Arrow vertical lift multiplier (0 = off, 1.0 = default).\n"
+        << "; 箭头抬升强度倍率（0 = 关闭，1.0 为默认值）。\n"
+        << "audio_lift_intensity = " << clamped.driving_line.audio_lift_intensity << "\n"
+        << "; Center thread shimmer multiplier (0 = off, 1.0 = default).\n"
+        << "; 中心细线闪烁强度倍率（0 = 关闭，1.0 为默认值）。\n"
+        << "audio_thread_intensity = " << clamped.driving_line.audio_thread_intensity << "\n"
+        << "; Forward pulse speed offset above truck speed (world speed = truck_speed + this), in m/s.\n"
+        << "; 相对于行驶中卡车的光斑前进速度偏移（世界速度 = 车速 + 此值），单位为米/秒。\n"
+        << "audio_wave_speed_mps = " << clamped.driving_line.audio_wave_speed_mps << "\n"
+        << "; Spatial length of each traveling pulse spot, in meters [1.0 .. 60.0].\n"
+        << "; 单个前进脉冲光斑的空间长度，单位为米 [1.0 .. 60.0]。\n"
+        << "audio_pulse_length_m = " << clamped.driving_line.audio_pulse_length_m << "\n"
+        << "; Distance falloff decay length in meters (0 = no distance fade).\n"
+        << "; 光斑随前进距离衰减的特征距离，单位为米（0 = 不随距离衰减）。\n"
+        << "audio_falloff_distance_m = " << clamped.driving_line.audio_falloff_distance_m << "\n"
+        << "; Minimum interval between triggered beat pulses, in seconds [0.03 .. 1.0].\n"
+        << "; 两次低音节拍脉冲之间的最小触发间隔，单位为秒 [0.03 .. 1.0]。\n"
+        << "audio_cooldown_s = " << clamped.driving_line.audio_cooldown_s << "\n";
     const auto& fatigue = clamped.driving_line.anti_fatigue;
     for (std::size_t i = 0; i < std::size(fatigue_group_headings); ++i) {
         const auto group = static_cast<AntiFatigueGroup>(i);
@@ -281,10 +338,48 @@ std::string format_hud_config(const HudConfig& cfg) {
         for (const auto& setting : fatigue_numbers)
             if (setting.group == group)
                 oss << "; " << setting.comment << "\n" << setting.key << " = " << fatigue.*setting.value << "\n";
-        for (const auto& setting : fatigue_counts)
-            if (setting.group == group)
-                oss << "; " << setting.comment << "\n" << setting.key << " = " << fatigue.*setting.value << "\n";
     }
+    const auto& ct = fatigue.cruise_transform;
+    oss << "\n[cruise_transform]\n"
+        << "; Enable or disable cruise trace transformation (1 = on, 0 = off).\n"
+        << "; 启用或禁用巡航引导线变形（1 = 开，0 = 关）。\n"
+        << "enabled = " << (ct.enabled ? 1 : 0) << "\n"
+        << "; Transform mode: split_wing | unzip | condense.\n"
+        << "; 变形模式：split_wing（分翼）、unzip（展开）、condense（精简）。\n"
+        << "mode = " << format_cruise_mode(ct.mode) << "\n"
+        << "; Minimum speed to enter/hold cruise transform (m/s).\n"
+        << "; 进入或保持巡航变形的最低车速（米/秒）。\n"
+        << "cruise_speed_mps = " << std::setprecision(2) << ct.cruise_speed_mps << "\n"
+        << "; Sustained cruise seconds before transform wave launches.\n"
+        << "; 启动变形波之前持续巡航的时间（秒）。\n"
+        << "enter_delay_s = " << std::setprecision(2) << ct.enter_delay_s << "\n"
+        << "; Gentle steering below this threshold keeps cruise [0.01 .. 1.0].\n"
+        << "; 转向幅度低于此阈值时保持巡航变形 [0.01 .. 1.0]。\n"
+        << "steering_threshold = " << std::setprecision(2) << ct.steering_threshold << "\n"
+        << "; Upcoming route distance checked for exits, curves, or destination (m).\n"
+        << "; 检查前方出口、弯道或目的地的路线距离（米）。\n"
+        << "interrupt_lookahead_m = " << std::setprecision(1) << ct.interrupt_lookahead_m << "\n"
+        << "; Forward zipper wavefront speed (m/s).\n"
+        << "; 变形波前向前传播的速度（米/秒）。\n"
+        << "wave_speed_mps = " << std::setprecision(1) << ct.wave_speed_mps << "\n"
+        << "; Per-piece smooth easing and reassembly time (s).\n"
+        << "; 每个箭头平滑变形及复原的时间（秒）。\n"
+        << "transition_s = " << std::setprecision(2) << ct.transition_s << "\n"
+        << "; Lateral lane-edge offset for split_wing and unzip (m).\n"
+        << "; split_wing 和 unzip 模式下朝车道边缘的横向偏移（米）。\n"
+        << "split_offset_m = " << std::setprecision(2) << ct.split_offset_m << "\n"
+        << "; Inward upward tilt for split_wing in degrees (0 stays flat).\n"
+        << "; split_wing 模式下向内上倾角度（度，0 为水平）。\n"
+        << "wing_roll_deg = " << std::setprecision(1) << ct.wing_roll_deg << "\n"
+        << "; Keep 1 in every N arrows as a pace gate in condense mode [2 .. 30].\n"
+        << "; condense 模式每 N 个箭头保留 1 个作为节奏标记 [2 .. 30]。\n"
+        << "condense_stride = " << ct.condense_stride << "\n"
+        << "; Extra vertical lift on surviving pace gates in condense mode (m).\n"
+        << "; condense 模式下保留箭头的额外抬升高度（米）。\n"
+        << "condense_lift_m = " << std::setprecision(2) << ct.condense_lift_m << "\n"
+        << "; Minimalist luminous hairline thread along the centerline during cruise transform (1 = on, 0 = off).\n"
+        << "; 巡航变形期间沿中心线显示简洁的发光细线（1 = 开，0 = 关）。\n"
+        << "center_thread = " << (ct.center_thread ? 1 : 0) << "\n";
     return oss.str();
 }
 
@@ -293,8 +388,11 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     std::ostringstream problems;
     std::string section;
 
-    constexpr std::uint64_t kAllKnownKeysMask = (1ull << (33 + fatigue_key_count)) - 1ull;
-    constexpr std::uint64_t kNewAudioKeysMask = (1ull << 30) | (1ull << 31) | (1ull << 32);
+    constexpr std::uint64_t kAllKnownKeysMask =
+        (1ull << (38 + fatigue_key_count + cruise_transform_key_count)) - 1ull;
+    constexpr std::uint64_t kNewAudioKeysMask =
+        (1ull << 30) | (1ull << 31) | (1ull << 32) | (1ull << 33) | (1ull << 34) |
+        (1ull << 35) | (1ull << 36) | (1ull << 37);
     std::uint64_t seen_keys = 0;
 
     bool has_primary = false;
@@ -333,9 +431,8 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
         const std::string id = section.empty() ? key : (section + "." + key);
 
         if (section == "driving_line") {
-            // Migrate deployed flash settings to the directional glow. The old
-            // flash rate does not describe the speed of an inward sweep.
-            if (key == "drift_flash_hz") continue;
+            // Migrate retired settings cleanly without parse warnings.
+            if (is_retired_driving_line_key(key)) continue;
             if (key == "drift_flash_distance_m") {
                 float value;
                 if (parse_float_strict(val, value) && std::isfinite(value) && value >= 0.001f)
@@ -344,7 +441,7 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
                 continue;
             }
             auto& fatigue = cfg.driving_line.anti_fatigue;
-            std::uint64_t bit = 1ull << 33;
+            std::uint64_t bit = 1ull << 38;
             bool found = false;
             bool valid = false;
             for (const auto& setting : fatigue_toggles) {
@@ -370,22 +467,61 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
                 }
                 bit <<= 1;
             }
-            if (!found) for (const auto& setting : fatigue_counts) {
-                if (key == setting.key) {
-                    int value = 0;
-                    const auto result = std::from_chars(val.data(), val.data() + val.size(), value);
-                    found = true;
-                    valid = result.ec == std::errc{} && result.ptr == val.data() + val.size() && value >= 1 && value <= 100;
-                    if (valid) fatigue.*setting.value = value;
-                    seen_keys |= bit;
-                    break;
-                }
-                bit <<= 1;
-            }
             if (found) {
                 if (!valid) problems << " invalid anti-fatigue setting '" << id << "': '" << val << "';";
                 continue;
             }
+        }
+
+        if (section == "cruise_transform") {
+            auto& ct = cfg.driving_line.anti_fatigue.cruise_transform;
+            constexpr std::size_t kCtBase = 38 + fatigue_key_count;
+            auto parse_ct_float = [&](std::size_t offset, float& target) {
+                seen_keys |= 1ull << (kCtBase + offset);
+                float value = 0.0f;
+                if (parse_float_strict(val, value) && std::isfinite(value)) target = value;
+                else problems << " invalid cruise_transform setting '" << id << "': '" << val << "';";
+            };
+            if (key == "enabled") {
+                seen_keys |= 1ull << (kCtBase + 0);
+                if (!parse_bool_strict(val, ct.enabled))
+                    problems << " invalid bool for '" << id << "': '" << val << "';";
+            } else if (key == "mode") {
+                seen_keys |= 1ull << (kCtBase + 1);
+                if (!parse_cruise_mode(val, ct.mode))
+                    problems << " invalid mode for '" << id << "': '" << val << "';";
+            } else if (key == "cruise_speed_mps") {
+                parse_ct_float(2, ct.cruise_speed_mps);
+            } else if (key == "enter_delay_s") {
+                parse_ct_float(3, ct.enter_delay_s);
+            } else if (key == "steering_threshold") {
+                parse_ct_float(4, ct.steering_threshold);
+            } else if (key == "interrupt_lookahead_m") {
+                parse_ct_float(5, ct.interrupt_lookahead_m);
+            } else if (key == "wave_speed_mps") {
+                parse_ct_float(6, ct.wave_speed_mps);
+            } else if (key == "transition_s") {
+                parse_ct_float(7, ct.transition_s);
+            } else if (key == "split_offset_m") {
+                parse_ct_float(8, ct.split_offset_m);
+            } else if (key == "wing_roll_deg") {
+                parse_ct_float(9, ct.wing_roll_deg);
+            } else if (key == "condense_stride") {
+                seen_keys |= 1ull << (kCtBase + 10);
+                int value = 0;
+                const auto res = std::from_chars(val.data(), val.data() + val.size(), value);
+                if (res.ec == std::errc{} && res.ptr == val.data() + val.size()) ct.condense_stride = value;
+                else problems << " invalid integer for '" << id << "': '" << val << "';";
+            } else if (key == "condense_lift_m") {
+                parse_ct_float(11, ct.condense_lift_m);
+            } else if (key == "center_thread") {
+                seen_keys |= 1ull << (kCtBase + 12);
+                if (!parse_bool_strict(val, ct.center_thread))
+                    problems << " invalid bool for '" << id << "': '" << val << "';";
+            } else {
+                problems << " unknown setting '" << id << "';";
+            }
+            continue;
         }
 
         if (id == "driving_line.lead_distance_m" || id == "driving_line.lane_change_distance_m") {
@@ -430,12 +566,42 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
             if (parse_float_strict(val, intensity) && std::isfinite(intensity) && intensity >= 0.0f)
                 cfg.driving_line.audio_intensity = intensity;
             else problems << " invalid intensity for '" << id << "': '" << val << "';";
-        } else if (id == "driving_line.audio_pulse_duration_s") {
+        } else if (id == "driving_line.audio_glow_intensity") {
+            seen_keys |= 1ull << 35;
+            float intensity;
+            if (parse_float_strict(val, intensity) && std::isfinite(intensity) && intensity >= 0.0f)
+                cfg.driving_line.audio_glow_intensity = intensity;
+            else problems << " invalid intensity for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.audio_lift_intensity") {
+            seen_keys |= 1ull << 36;
+            float intensity;
+            if (parse_float_strict(val, intensity) && std::isfinite(intensity) && intensity >= 0.0f)
+                cfg.driving_line.audio_lift_intensity = intensity;
+            else problems << " invalid intensity for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.audio_thread_intensity") {
+            seen_keys |= 1ull << 37;
+            float intensity;
+            if (parse_float_strict(val, intensity) && std::isfinite(intensity) && intensity >= 0.0f)
+                cfg.driving_line.audio_thread_intensity = intensity;
+            else problems << " invalid intensity for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.audio_pulse_length_m") {
             seen_keys |= 1ull << 32;
-            float duration;
-            if (parse_float_strict(val, duration) && duration >= 0.05f && duration <= 2.0f)
-                cfg.driving_line.audio_pulse_duration_s = duration;
-            else problems << " invalid pulse duration for '" << id << "': '" << val << "';";
+            float length;
+            if (parse_float_strict(val, length) && std::isfinite(length) && length >= 1.0f && length <= 60.0f)
+                cfg.driving_line.audio_pulse_length_m = length;
+            else problems << " invalid pulse length for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.audio_falloff_distance_m") {
+            seen_keys |= 1ull << 33;
+            float falloff;
+            if (parse_float_strict(val, falloff) && std::isfinite(falloff) && falloff >= 0.0f)
+                cfg.driving_line.audio_falloff_distance_m = falloff;
+            else problems << " invalid falloff distance for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.audio_cooldown_s") {
+            seen_keys |= 1ull << 34;
+            float cooldown;
+            if (parse_float_strict(val, cooldown) && std::isfinite(cooldown) && cooldown >= 0.03f && cooldown <= 1.0f)
+                cfg.driving_line.audio_cooldown_s = cooldown;
+            else problems << " invalid cooldown for '" << id << "': '" << val << "';";
         } else if (id == "driving_line.audio_wave_speed_mps") {
             seen_keys |= 1u << 29;
             float speed;

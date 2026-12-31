@@ -14,226 +14,361 @@ static void require(bool condition, const char* message) {
     }
 }
 
-static std::vector<Segment> straight() {
-    const Point road[] = {{0, 0, 0}, {0, 0, -200}};
+static bool near(float a, float b, float eps = 0.02f) {
+    return std::abs(a - b) <= eps;
+}
+
+static std::vector<Segment> straight(float length_m = 200.0f) {
+    const Point road[] = {{0, 0, 0}, {0, 0, -length_m}};
     return ribbon_segments(road);
 }
 
-static bool visible_at(const std::vector<Segment>& segments, float distance) {
-    return std::any_of(segments.begin(), segments.end(), [distance](const Segment& s) {
-        return std::abs(s.center_distance_m - distance) < 0.01f;
-    });
-}
-
-static float first_pulse(const std::vector<Segment>& segments) {
-    const auto it = std::find_if(segments.begin(), segments.end(), [](const Segment& s) {
-        return s.extra_lift_m > 0.0f;
-    });
-    return it == segments.end() ? -1.0f : it->center_distance_m;
-}
-
 int main() {
-    AntiFatigueController controller;
-    AntiFatigueConfig config;
-    AntiFatigueInput input;
-    input.speed_mps = 80.0f / 3.6f;
-    input.all_straight_cruise = true;
-    config.cruise_cadence = false;
-    auto segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(segments.size() == 188 && segments.front().center_distance_m == 12.5f,
-            "highway cutout removes the first twelve meters");
-    input.speed_mps = 30.0f / 3.6f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(segments.size() == 200, "low-speed guidance remains complete");
+    // 1. Relaxed cruise entry, wavefront sweep, and split_wing mode.
+    {
+        AntiFatigueController controller;
+        AntiFatigueConfig config;
+        AntiFatigueInput input;
+        input.speed_mps = 22.0f;
+        input.dt_seconds = 1.0f;
 
-    input.speed_mps = 25.0f;
-    config.near_cutout = false;
-    config.cruise_cadence = true;
-    segments = straight();
-    segments[3].band = SegmentBand::yellow;
-    segments[4].band = SegmentBand::red;
-    segments[8].band = SegmentBand::green;
-    segments[9].lane_change = true;
-    controller.process(segments, input, config, 0, 1.0f);
-    require(visible_at(segments, 3.5f) && visible_at(segments, 4.5f) &&
-            visible_at(segments, 8.5f) && visible_at(segments, 9.5f),
-            "curves and lane changes retain complete guidance");
-    require(visible_at(segments, 10.5f) && visible_at(segments, 11.5f) &&
-            visible_at(segments, 12.5f) && !visible_at(segments, 13.5f) && !visible_at(segments, 14.5f),
-            "the cruise pattern draws three arrows and skips two");
+        auto segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(!controller.cruise_active() && segs.size() == 200,
+                "cruise transform waits for enter_delay_s before launching");
+        require(segs.front().shape == SegmentShape::full && near(segs.front().start.x, 0.0f),
+                "arrows remain full and centered prior to cruise entry");
 
-    RibbonSmoother smoother;
-    const Point initial[] = {{0, 0, 0}, {0, 0, -30}};
-    auto path = smoother.update(initial, 0.016f);
-    auto initial_pieces = ribbon_segments(path, smoother.phase());
-    controller.process(initial_pieces, input, config, smoother.first_piece_index(), 1.0f);
-    const Point advanced[] = {{0, 0, -6.25f}, {0, 0, -36.25f}};
-    path = smoother.update(advanced, 0.016f);
-    auto advanced_pieces = ribbon_segments(path, smoother.phase());
-    controller.process(advanced_pieces, input, config, smoother.first_piece_index(), 1.0f);
-    for (const auto& piece : advanced_pieces) {
-        if (piece.start.z < -28.0f) continue;
-        require(std::any_of(initial_pieces.begin(), initial_pieces.end(), [&](const auto& previous) {
-            return std::abs(previous.start.z - piece.start.z) < 0.01f;
-        }), "cadence stays anchored to the same world arrows as the truck advances");
+        // Enter cruise at t = 2.0 s, then advance 0.5 s so wave is at 60 m.
+        input.dt_seconds = 1.0f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(controller.cruise_active(), "cruise activates after enter_delay_s");
+
+        input.dt_seconds = 0.5f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        // Wavefront is at 60 m, ramp_m = 120 * 0.4 = 48 m.
+        // Piece at 0.5 m has raw_t > 1 -> center_thread + left_wing + right_wing; piece at 100 m is still full!
+        require(segs[0].shape == SegmentShape::center_thread && near(segs[0].start.x, 0.0f) &&
+                segs[0].center_thread_intensity > 0.95f,
+                "center_thread sits along x=0 with intensity matching transform progress");
+        require(segs[1].shape == SegmentShape::left_wing &&
+                segs[2].shape == SegmentShape::right_wing,
+                "split_wing splits near arrows into left_wing and right_wing pairs");
+        require(near(segs[1].start.x, -config.cruise_transform.split_offset_m) &&
+                near(segs[2].start.x, config.cruise_transform.split_offset_m),
+                "split_wing glides left/right wings to +-split_offset_m");
+        require(segs[1].roll_rad < -0.4f && segs[2].roll_rad > 0.4f,
+                "split_wing applies opposite inward roll to left and right wings");
+        require(segs.back().shape == SegmentShape::full && near(segs.back().start.x, 0.0f),
+                "arrows ahead of the zipper wavefront remain full until the wave arrives");
+
+        // Advance so wave covers all 200 m.
+        input.dt_seconds = 2.5f;
+        segs = straight();
+        segs[180].band = SegmentBand::yellow; // beyond 150 m interrupt_lookahead_m
+        controller.process(segs, input, config, 0, 1.0f);
+        require(controller.cruise_active(), "yellow curve beyond interrupt_lookahead_m does not end cruise");
+        bool saw_full_yellow = false;
+        for (const auto& s : segs) {
+            if (s.band == SegmentBand::yellow) {
+                saw_full_yellow = (s.shape == SegmentShape::full && near(s.start.x, 0.0f));
+            }
+        }
+        require(saw_full_yellow, "yellow/red segments remain full and centered even when cruise is active");
+
+        // Blinkers, planned lane change, gentle steering, and green bends do NOT end cruise.
+        input.blinker_left = true;
+        input.has_active_lane_change = true;
+        input.steering = 0.15f; // < 0.20 steering_threshold
+        input.dt_seconds = 0.5f;
+        segs = straight();
+        for (auto& s : segs) { s.band = SegmentBand::green; s.lane_change = true; }
+        controller.process(segs, input, config, 0, 1.0f);
+        require(controller.cruise_active() && segs.size() == 600,
+                "blinkers, lane changes, gentle steering, and green bends keep cruise active");
+        input.blinker_left = false;
+        input.has_active_lane_change = false;
+
+        // Brief moderate steering (0.20 <= |steer| < 0.35) holds cruise up to 0.8 s, exits > 0.8 s.
+        input.steering = 0.28f;
+        input.dt_seconds = 0.7f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(controller.cruise_active(), "brief moderate steering (<= 0.8 s) keeps active cruise");
+        input.dt_seconds = 0.15f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(!controller.cruise_active(), "sustained moderate steering (> 0.8 s) ends active cruise");
+        // Immediately after interruption, collapse eases smoothly instead of snapping to 0.
+        require(segs[0].shape == SegmentShape::center_thread && segs[0].center_thread_intensity < 1.0f &&
+                segs[1].shape == SegmentShape::left_wing &&
+                std::abs(segs[1].start.x) < config.cruise_transform.split_offset_m &&
+                std::abs(segs[1].start.x) > 0.05f,
+                "cruise break smoothly reassembles active pieces and fades center_thread instead of snapping");
+
+        // After transition_s, pieces finish reassembling cleanly back to full.
+        input.dt_seconds = 0.5f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(segs.size() == 200 && segs.front().shape == SegmentShape::full &&
+                near(segs.front().start.x, 0.0f),
+                "pieces return to full centered arrows after transition_s");
+
+        // Disabling center_thread emits only the wing pairs (no center_thread segments).
+        config.cruise_transform.center_thread = false;
+        input.steering = 0.0f;
+        input.dt_seconds = 2.0f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        input.dt_seconds = 2.5f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(segs.size() == 400 &&
+                std::none_of(segs.begin(), segs.end(), [](const Segment& s) {
+                    return s.shape == SegmentShape::center_thread;
+                }),
+                "center_thread can be independently disabled");
     }
 
-    const LaneChange shifts[] = {{{0, 0, 0}, {0, 0, -10}}};
-    auto shift_pieces = ribbon_segments(initial, 0.0f, shifts);
-    require(shift_pieces.front().lane_change, "ribbon marks a lane change at the truck");
-    config.near_cutout = true;
-    controller.process(shift_pieces, input, config, 0, 1.0f);
-    require(visible_at(shift_pieces, 0.5f) && visible_at(shift_pieces, 9.5f),
-            "the near-hood cutout cannot remove planned lane-change arrows");
+    // 2. Entry timer decay on moderate steering vs hard steering / route / curve / brake interrupts.
+    {
+        AntiFatigueController controller;
+        AntiFatigueConfig config;
+        AntiFatigueInput input;
+        input.speed_mps = 22.0f;
 
-    controller.reset();
-    config.cruise_cadence = false;
-    input.dt_seconds = 119.0f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(first_pulse(segments) < 0.0f, "monotony takes two minutes to trigger");
-    input.dt_seconds = 1.1f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    const float first = first_pulse(segments);
-    require(first > 18.0f && first < 24.0f, "first pulse launches from the cutout edge");
-    input.dt_seconds = 0.2f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(first_pulse(segments) > first + 20.0f && first_pulse(segments) < first + 24.0f,
-            "the three-arrow packet advances at 110 m/s");
-    require(std::count_if(segments.begin(), segments.end(), [](const Segment& s) { return s.extra_lift_m > 0.0f; }) == 3,
-            "the moving packet illuminates three consecutive arrows");
-    input.dt_seconds = 1.8f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(first_pulse(segments) > 18.0f && first_pulse(segments) < 24.0f,
-            "a fresh pulse launches two seconds after the first");
-    input.steering = 0.06f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(first_pulse(segments) < 0.0f, "steering interrupts the pulse immediately");
-    input.steering = 0.0f;
-    input.dt_seconds = 119.0f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(first_pulse(segments) < 0.0f, "steering resets sustained-cruise time");
-    input.all_straight_cruise = false;
-    input.dt_seconds = 2.0f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(first_pulse(segments) < 0.0f, "a curve or exit ahead stops monotony effects");
-    input.all_straight_cruise = true;
-    input.braking = true;
-    input.dt_seconds = 121.0f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(first_pulse(segments) < 0.0f, "braking interrupts monotony even at highway speed");
-    input.braking = false;
+        // Accumulate 1.5 s of entry delay.
+        input.dt_seconds = 1.5f;
+        auto segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(!controller.cruise_active(), "1.5 s < 2.0 s delay");
 
+        // 0.2 s of moderate steering decays by 3 * 0.2 = 0.6 s -> 0.9 s remaining (not wiped to 0).
+        input.steering = 0.25f;
+        input.dt_seconds = 0.2f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        input.steering = 0.0f;
+        input.dt_seconds = 1.2f; // 0.9 + 1.2 = 2.1 >= 2.0 -> enters cruise!
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(controller.cruise_active(), "brief moderate steering decays entry timer instead of wiping it");
+
+        // Hard steering (>= 0.35) interrupts immediately.
+        input.steering = 0.36f;
+        input.dt_seconds = 0.05f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(!controller.cruise_active(), "hard steering (>= 0.35) ends cruise immediately");
+
+        // Re-enter and test route interruption within interrupt_lookahead_m.
+        input.steering = 0.0f;
+        input.dt_seconds = 2.5f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(controller.cruise_active(), "re-enters cruise cleanly");
+
+        input.next_interrupt_m = 120.0f;
+        input.dt_seconds = 0.05f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(!controller.cruise_active(), "upcoming exit/prefab within interrupt_lookahead_m ends cruise");
+
+        // Yellow curve inside interrupt_lookahead_m ends cruise.
+        input.next_interrupt_m = std::numeric_limits<float>::infinity();
+        input.dt_seconds = 2.5f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(controller.cruise_active(), "re-enters cruise when route is clear");
+        segs = straight();
+        segs[80].band = SegmentBand::yellow;
+        input.dt_seconds = 0.05f;
+        controller.process(segs, input, config, 0, 1.0f);
+        require(!controller.cruise_active(), "yellow/red segment within interrupt_lookahead_m ends cruise");
+
+        // Braking and speed decrease above cruise_speed_mps do NOT end cruise.
+        input.dt_seconds = 2.5f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(controller.cruise_active(), "cruise active before brake");
+        input.braking = true;
+        input.speed_mps = config.cruise_transform.cruise_speed_mps + 0.5f;
+        input.dt_seconds = 0.2f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(controller.cruise_active(), "braking/deceleration above cruise_speed_mps keeps cruise active");
+
+        // Dropping below cruise_speed_mps ends cruise immediately.
+        input.speed_mps = config.cruise_transform.cruise_speed_mps - 0.5f;
+        input.dt_seconds = 0.05f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(!controller.cruise_active(), "dropping below cruise_speed_mps ends cruise immediately");
+    }
+
+    // 3. Unzip mode: world-anchored alternating left/right rails.
+    {
+        AntiFatigueController controller;
+        AntiFatigueConfig config;
+        config.cruise_transform.mode = CruiseTransformMode::unzip;
+        AntiFatigueInput input;
+        input.speed_mps = 22.0f;
+        input.dt_seconds = 2.0f;
+        auto segs = straight(40.0f);
+        controller.process(segs, input, config, 10, 1.0f);
+        input.dt_seconds = 2.0f;
+        segs = straight(40.0f);
+        controller.process(segs, input, config, 10, 1.0f);
+        require(segs.size() == 80 && segs[0].shape == SegmentShape::center_thread &&
+                segs[1].shape == SegmentShape::full, "unzip emits center_thread plus full arrows");
+        require(near(segs[1].start.x, -config.cruise_transform.split_offset_m) &&
+                near(segs[3].start.x, config.cruise_transform.split_offset_m),
+                "unzip alternates even/odd world-anchored pieces to -offset/+offset");
+
+        // Advancing first_piece_index by 1 swaps parity of slot 0 so world piece 11 stays on +offset.
+        segs = straight(40.0f);
+        controller.process(segs, input, config, 11, 1.0f);
+        require(near(segs[1].start.x, config.cruise_transform.split_offset_m) &&
+                near(segs[3].start.x, -config.cruise_transform.split_offset_m),
+                "unzip parity remains anchored to world piece index");
+    }
+
+    // 4. Condense mode: pace gates lift, intermediates slide forward & tuck, then unfold on break.
+    {
+        AntiFatigueController controller;
+        AntiFatigueConfig config;
+        config.cruise_transform.mode = CruiseTransformMode::condense;
+        config.cruise_transform.condense_stride = 6;
+        config.cruise_transform.condense_lift_m = 0.08f;
+        AntiFatigueInput input;
+        input.speed_mps = 22.0f;
+        input.dt_seconds = 2.0f;
+        auto segs = straight(60.0f);
+        controller.process(segs, input, config, 0, 1.0f);
+
+        // Mid-wave: intermediate piece 1 should slide forward toward gate 6.
+        input.dt_seconds = 0.2f;
+        segs = straight(60.0f);
+        controller.process(segs, input, config, 0, 1.0f);
+        std::vector<Segment> arrows;
+        for (const auto& s : segs) if (s.shape == SegmentShape::full) arrows.push_back(s);
+        require(arrows.size() == 60, "mid-transition intermediates are still visible while sliding");
+        require(arrows[0].extra_lift_m > 0.0f && arrows[0].extra_lift_m < 0.08f,
+                "gate arrows lift smoothly during condense transition");
+        require(arrows[1].center_distance_m > 1.5f && arrows[1].center_distance_m < 6.5f,
+                "intermediate arrows slide longitudinally forward toward the next gate");
+
+        // Fully condensed: 10 pace gates survive plus 60 continuous center_thread pieces.
+        input.dt_seconds = 2.0f;
+        segs = straight(60.0f);
+        controller.process(segs, input, config, 0, 1.0f);
+        arrows.clear();
+        std::size_t thread_count = 0;
+        for (const auto& s : segs) {
+            if (s.shape == SegmentShape::full) arrows.push_back(s);
+            else if (s.shape == SegmentShape::center_thread) ++thread_count;
+        }
+        require(arrows.size() == 10 && near(arrows[0].extra_lift_m, 0.08f, 0.005f),
+                "fully condensed trace keeps 1 in every N pace gates with full lift");
+        require(thread_count == 60, "continuous center_thread links all condense pace gates");
+
+        // Interrupt cruise: intermediates reappear and unfold back out.
+        input.speed_mps = 10.0f;
+        input.dt_seconds = 0.1f;
+        segs = straight(60.0f);
+        controller.process(segs, input, config, 0, 1.0f);
+        arrows.clear();
+        for (const auto& s : segs) if (s.shape == SegmentShape::full) arrows.push_back(s);
+        require(arrows.size() == 60, "breaking cruise unfolds condensed intermediates back out");
+    }
+
+    // 5. Lateral offset helper and lane-drift alert (including override of cruise transform).
     const Point north[] = {{0, 0, 0}, {0, 0, -50}};
     require(std::abs(signed_lateral_offset({0.8f, 1.0f, -20.0f}, north) - 0.8f) < 0.01f,
             "offset is positive to the right of the trace regardless of truck height");
     require(std::abs(signed_lateral_offset({-0.8f, 1.0f, -20.0f}, north) + 0.8f) < 0.01f,
             "offset is negative to the left of the trace");
 
-    controller.reset();
-    config.cruise_cadence = true;
-    input.lateral_offset_m = 0.8f;
-    input.dt_seconds = 0.2f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(!visible_at(segments, 0.5f), "the cutout stays in effect during drift debounce");
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(segments.front().center_distance_m == 0.5f && segments.front().band == SegmentBand::blue &&
-            visible_at(segments, 34.5f) && !visible_at(segments, 38.5f),
-            "sustained drift restores nearby arrows at full density and preserves their navigation colors");
-    const float start_offset = segments.front().drift_glow_offset_m;
-    require(start_offset > 1.0f, "right drift launches the glow on the right of the trace");
-    input.dt_seconds = 0.3f;
-    input.lateral_offset_m = 0.6f;
-    segments = straight();
-    segments[1].band = SegmentBand::red;
-    controller.process(segments, input, config, 0, 1.0f);
-    require(segments.front().drift_glow_offset_m > 0.0f &&
-            segments.front().drift_glow_offset_m < start_offset &&
-            segments.front().drift_glow_intensity > 0.5f,
-            "a visible glow flows toward the center and persists inside the hysteresis band");
-    require(segments[1].band == SegmentBand::red && segments[1].drift_glow_intensity > 0.5f,
-            "the separate glow preserves the braking color");
-    require(segments[34].drift_glow_intensity < segments.front().drift_glow_intensity &&
-            segments.back().drift_glow_intensity == 0.0f,
-            "the glow feathers out toward the end of the alert range");
-    const float mid_offset = segments.front().drift_glow_offset_m;
-    input.dt_seconds = 0.3f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(segments.front().drift_glow_offset_m < mid_offset && segments.front().drift_glow_intensity > 0.5f,
-            "the inward glow moves continuously across successive frames");
-    input.lateral_offset_m = 0.4f;
-    input.dt_seconds = 0.1f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(segments.front().drift_glow_intensity > 0.0f && segments.front().drift_glow_intensity < 1.0f,
-            "the glow fades out upon recentering");
-    input.dt_seconds = 0.3f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(!visible_at(segments, 0.5f), "the alert clears once centered below 0.45 m");
-    require(segments.front().drift_glow_intensity == 0.0f, "release leaves no glow on the trace");
-    input.lateral_offset_m = -0.9f;
-    input.dt_seconds = 1.0f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(segments.front().drift_glow_offset_m < -1.0f, "left drift launches on the left of the trace");
-    input.dt_seconds = 0.3f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(segments.front().drift_glow_offset_m > -1.2f && segments.front().drift_glow_offset_m < 0.0f &&
-            segments.front().drift_glow_intensity > 0.5f, "left-side glow flows right toward the center");
-    input.dt_seconds = 0.4f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(segments.front().drift_glow_offset_m > -0.4f, "the glow reaches the trace late in its sweep");
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(segments.front().drift_glow_offset_m < -1.0f && segments.front().drift_glow_intensity < 0.6f,
-            "the next glow begins softly from the same side without a visible jump");
-    const float early_intensity = segments.front().drift_glow_intensity;
-    input.lateral_offset_m = -0.4f;
-    input.dt_seconds = 0.05f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(segments.front().drift_glow_intensity < early_intensity, "release during the initial fade cannot brighten the glow");
-    input.lateral_offset_m = -0.9f;
-    input.dt_seconds = 1.0f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    input.dt_seconds = 0.3f;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(segments.front().drift_glow_intensity > 0.5f, "a new sustained drift launches another sweep");
-    input.dt_seconds = 1.0f;
-    for (int i = 0; i < 3; ++i) {
-        input.blinker_left = i == 0;
-        input.blinker_right = i == 1;
-        input.has_active_lane_change = i == 2;
-        segments = straight();
-        controller.process(segments, input, config, 0, 1.0f);
-        require(!visible_at(segments, 0.5f), "either signal or a planned lane change suppresses drift warnings");
-        require(segments.front().drift_glow_intensity == 0.0f, "suppression immediately removes the glow");
+    {
+        AntiFatigueController controller;
+        AntiFatigueConfig config;
+        AntiFatigueInput input;
+        input.speed_mps = 25.0f;
+        input.dt_seconds = 3.0f;
+        auto segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(controller.cruise_active(), "cruise active before drift");
+
+        input.lateral_offset_m = 0.8f;
+        input.dt_seconds = 0.2f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(controller.cruise_active(), "drift debounce does not interrupt cruise early");
+
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(!controller.cruise_active(), "active lane-drift alert interrupts cruise transform");
+        require(segs.front().center_distance_m == 0.5f && segs.front().band == SegmentBand::blue &&
+                segs.front().shape == SegmentShape::full,
+                "active drift alert restores full near arrows with navigation colors");
+        const float start_offset = segs.front().drift_glow_offset_m;
+        require(start_offset > 1.0f, "right drift launches the glow on the right of the trace");
+
+        input.dt_seconds = 0.3f;
+        input.lateral_offset_m = 0.6f;
+        segs = straight();
+        segs[1].band = SegmentBand::red;
+        controller.process(segs, input, config, 0, 1.0f);
+        require(segs.front().drift_glow_offset_m > 0.0f &&
+                segs.front().drift_glow_offset_m < start_offset &&
+                segs.front().drift_glow_intensity > 0.5f,
+                "visible glow flows toward the center and persists inside the hysteresis band");
+        require(segs[1].band == SegmentBand::red && segs[1].drift_glow_intensity > 0.5f,
+                "the separate glow preserves the braking color");
+        require(segs[34].drift_glow_intensity < segs.front().drift_glow_intensity &&
+                segs.back().drift_glow_intensity == 0.0f,
+                "the glow feathers out toward the end of the alert range");
+
+        input.lateral_offset_m = 0.4f;
+        input.dt_seconds = 0.1f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(segs.front().drift_glow_intensity > 0.0f && segs.front().drift_glow_intensity < 1.0f,
+                "the glow fades out upon recentering");
+        input.dt_seconds = 0.3f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(segs.front().drift_glow_intensity == 0.0f, "release leaves no glow on the trace");
+
+        input.lateral_offset_m = -0.9f;
+        input.dt_seconds = 1.0f;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(segs.front().drift_glow_offset_m < -1.0f, "left drift launches on the left of the trace");
+        for (int i = 0; i < 3; ++i) {
+            input.blinker_left = i == 0;
+            input.blinker_right = i == 1;
+            input.has_active_lane_change = i == 2;
+            segs = straight();
+            controller.process(segs, input, config, 0, 1.0f);
+            require(segs.front().drift_glow_intensity == 0.0f,
+                    "either signal or a planned lane change suppresses drift warnings");
+        }
+        input.has_active_lane_change = false;
+        config.lane_drift_alert = false;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(segs.front().drift_glow_intensity == 0.0f, "drift alert can be independently disabled");
+
+        config.enabled = false;
+        segs = straight();
+        controller.process(segs, input, config, 0, 1.0f);
+        require(segs.size() == 200 && segs.front().shape == SegmentShape::full,
+                "master switch restores original trace");
     }
-    input.has_active_lane_change = false;
-    input.dt_seconds = 1.0f;
-    config.lane_drift_alert = false;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(!visible_at(segments, 0.5f), "the drift alert can be independently disabled");
-    config.enabled = false;
-    segments = straight();
-    controller.process(segments, input, config, 0, 1.0f);
-    require(segments.size() == 200, "the master switch restores the original trace");
+
+    std::cout << "Anti-fatigue and cruise transform tests passed\n";
+    return 0;
 }

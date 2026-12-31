@@ -74,7 +74,7 @@ arrow_interval_m = 1.00
 
 ### 音频响应轨迹
 
-在 `[driving_line]` 中启用 `audio_reactive = 1` 后，Windows 共享模式下外部音频的低频节拍会触发沿导航轨迹传播的发光与抬升脉冲。ETS2 自身音效会被排除。同一配置段内可调整灵敏度、低频截止频率、强度、传播速度、脉冲长度及距离衰减。
+在 `[driving_line]` 中启用 `audio_reactive = 1` 后，Windows 共享模式下外部音频的低频节拍会触发沿导航轨迹传播的发光与抬升脉冲。ETS2 自身音效会被排除。同一配置段内可调整灵敏度、低频截止频率、总强度（`audio_intensity`）、传播速度、脉冲长度及距离衰减。`audio_glow_intensity`、`audio_lift_intensity` 和 `audio_thread_intensity` 分别控制箭头发光、抬升及中心细线闪烁的强度倍率（0 为关闭，1 为默认值，更大的数值可增强效果）。
 
 ### 防疲劳与巡航轨迹变形
 

@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace hud {
 
@@ -11,6 +12,15 @@ struct MapView;
 struct Vec2 {
     float x = 0.0f;
     float y = 0.0f;
+};
+
+struct GpuMinimapPose {
+    bool valid = false;
+    float truck_x = 0.0f;
+    float truck_z = 0.0f;
+    float fwd_x = 0.0f;
+    float fwd_z = -1.0f;
+    std::shared_ptr<const std::vector<Vec2>> route_xz;
 };
 
 struct Vec3 {
@@ -72,6 +82,7 @@ struct TelemetrySnapshot {
     float navigation_time_s = 0.0f;       // truck.navigation.time
 
     std::shared_ptr<const MapView> minimap;
+    GpuMinimapPose gpu_minimap{};
 
     // Cabin / head anchors in vehicle space (meters, +X right, +Y up, -Z forward)
     std::uint32_t truck_config_revision = 0;

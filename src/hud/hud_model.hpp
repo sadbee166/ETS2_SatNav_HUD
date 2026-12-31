@@ -94,6 +94,7 @@ struct HudFrameState {
     AttitudeHeadingState attitude;
     DynamicsNavState dynamics;
     std::shared_ptr<const MapView> minimap;
+    GpuMinimapPose gpu_minimap{};
 };
 
 std::string format_gear(std::int32_t displayed_gear);

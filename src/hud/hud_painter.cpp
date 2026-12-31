@@ -428,7 +428,8 @@ void paint_powertrain_cluster(ImDrawList* draw, const HudFrameState& s, const Hu
     }
 }
 
-void paint_minimap(ImDrawList* draw, const MapView& view, const PaintPalette& pal) {
+void paint_minimap(ImDrawList* draw, const MapView* view, const PaintPalette& pal,
+                   ImDrawCallback gpu_cb, void* gpu_user_data) {
     constexpr float scale = 74.0f / MapView::half_width;
     const ImVec2 center{867, 635};
     auto screen = [&](Vec2 p) { return ImVec2{center.x + scale * p.x, center.y + scale * p.y}; };
@@ -437,19 +438,25 @@ void paint_minimap(ImDrawList* draw, const MapView& view, const PaintPalette& pa
                        screen({MapView::half_width, MapView::behind}), true);
     for (float meters : {50.0f, 100.0f})
         draw->AddCircle(center, meters * scale, pal.primary_dim(85), 64, 1.2f);
-    const auto roads = pal.primary_dim(165);
-    for (auto line : view.roads)
-        draw->AddLine(screen(line.a), screen(line.b), roads, 2.2f);
-    for (auto line : view.route)
-        draw->AddLine(screen(line.a), screen(line.b), pal.shadow(190), 7.0f);
-    for (auto line : view.route)
-        draw->AddLine(screen(line.a), screen(line.b), pal.accent(), 4.0f);
+    if (gpu_cb) {
+        draw->AddCallback(gpu_cb, gpu_user_data);
+        draw->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
+    } else if (view) {
+        const auto roads = pal.primary_dim(165);
+        for (auto line : view->roads)
+            draw->AddLine(screen(line.a), screen(line.b), roads, 2.2f);
+        for (auto line : view->route)
+            draw->AddLine(screen(line.a), screen(line.b), pal.shadow(190), 7.0f);
+        for (auto line : view->route)
+            draw->AddLine(screen(line.a), screen(line.b), pal.accent(), 4.0f);
+    }
     draw->AddTriangleFilled({867, 621}, {878, 645}, {856, 645}, pal.shadow(235));
     draw->AddTriangleFilled({867, 625}, {875, 643}, {859, 643}, pal.primary(255));
     draw->PopClipRect();
 }
 
-void paint_bottom_strip(ImDrawList* draw, const HudFrameState& s, const HudFonts& f, const PaintPalette& pal) {
+void paint_bottom_strip(ImDrawList* draw, const HudFrameState& s, const HudFonts& f, const PaintPalette& pal,
+                        ImDrawCallback minimap_cb, void* minimap_user_data) {
     const ImU32 pri = pal.primary();
     const ImU32 dim = pal.primary_dim(145);
 
@@ -505,8 +512,13 @@ void paint_bottom_strip(ImDrawList* draw, const HudFrameState& s, const HudFonts
     }
 
     // 3. Right-center SatNav Distance & ETA Block
-    const bool show_map = s.visibility.show_map && s.minimap;
-    if (show_map) paint_minimap(draw, *s.minimap, pal);
+    const bool use_gpu_map = minimap_cb && s.gpu_minimap.valid;
+    const bool show_map = s.visibility.show_map && (use_gpu_map || s.minimap);
+    if (show_map) {
+        paint_minimap(draw, s.minimap.get(), pal,
+                      use_gpu_map ? minimap_cb : nullptr,
+                      use_gpu_map ? minimap_user_data : nullptr);
+    }
     const float nx0 = show_map ? 960.0f : 788.0f;
     const float nx1 = nx0 + 158.0f;
     const float ny0 = 594.0f;
@@ -560,7 +572,8 @@ HudFonts load_hud_fonts(ImGuiIO& io) {
 }
 
 void paint_hud_canvas(ImDrawList* draw, const HudFrameState& state, const HudFonts& fonts,
-                      const HudPalette& palette) {
+                      const HudPalette& palette,
+                      ImDrawCallback minimap_cb, void* minimap_user_data) {
     if (!draw || !state.active) return;
     const PaintPalette pal{palette, state.dynamics.brightness};
 
@@ -568,7 +581,7 @@ void paint_hud_canvas(ImDrawList* draw, const HudFrameState& state, const HudFon
     paint_center_combiner(draw, state, fonts, pal);
     paint_speed_tape(draw, state, fonts, pal);
     paint_powertrain_cluster(draw, state, fonts, pal);
-    paint_bottom_strip(draw, state, fonts, pal);
+    paint_bottom_strip(draw, state, fonts, pal, minimap_cb, minimap_user_data);
 }
 
 } // namespace hud
