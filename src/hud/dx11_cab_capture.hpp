@@ -33,6 +33,11 @@ struct SceneDepthSnapshot {
     D3D11_COMPARISON_FUNC depth_func = D3D11_COMPARISON_LESS_EQUAL;
     float clear_depth = 1.0f;
     bool has_clear_depth = false;
+    float min_depth = 0.0f;
+    float max_depth = 1.0f;
+    bool has_viewport_depth = false;
+    std::uint32_t main_draw_count = 0;
+    std::uint32_t clear_count = 0;
     UINT width = 0;
     UINT height = 0;
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;

@@ -374,7 +374,7 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
                 "cpos=(%.1f,%.1f,%.1f) cq=(%.2f,%.2f,%.2f,%.2f) tpos=(%.1f,%.1f,%.1f) tq=(%.2f,%.2f,%.2f,%.2f) "
                 "scs=(%.2f,%.2f,%.2f) sector=(%d,%d) cabin=(%.2f,%.2f,%.2f) head=(%.2f,%.2f,%.2f) "
                 "tl=(%.2f,%.2f,w=%.2f) br=(%.2f,%.2f,w=%.2f) projection_center=(%.5f,%.5f) native_cab=%d "
-                "depth=(%d,%ux%u,fmt=%u,ms=%u,fn=%u,clr=%.1f:%d,copy=%d,ov=%d) proj_z=(%.4f,%.4f)",
+                "depth=(%d,%ux%u,fmt=%u,ms=%u,fn=%u,clr=%.1f:%d,vp=%.3f..%.3f:%d,d=%u,c=%u,copy=%d,ov=%d) proj_z=(%.4f,%.4f)",
                 static_cast<unsigned long long>(g_present_calls.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(g_draw_calls.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(g_dlss_draw_calls.load(std::memory_order_relaxed)),
@@ -398,6 +398,8 @@ std::uint64_t __fastcall hooked_sc_present(void* sc_host, std::uint64_t a2, std:
                 static_cast<unsigned>(scene_depth.format), scene_depth.sample_count,
                 static_cast<unsigned>(scene_depth.depth_func),
                 scene_depth.clear_depth, scene_depth.has_clear_depth ? 1 : 0,
+                scene_depth.min_depth, scene_depth.max_depth, scene_depth.has_viewport_depth ? 1 : 0,
+                scene_depth.main_draw_count, scene_depth.clear_count,
                 scene_depth.copied_before_clear ? 1 : 0, scene_depth.overlay_depth_texture ? 1 : 0,
                 camera.projection.m[10], camera.projection.m[14]);
             hud_log(buf);

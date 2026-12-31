@@ -485,12 +485,24 @@ int main(int argc, char** argv) try {
             if (i == 1) { s.drift_glow_offset_m = 1.2f; s.drift_glow_intensity = 0.8f; }
             segs.push_back(s);
         }
+        satnav::Segment standalone_glow{};
+        standalone_glow.start = {0.0f, 0.0f, -18.0f};
+        standalone_glow.end = {0.0f, 0.0f, -21.0f};
+        standalone_glow.center_distance_m = 19.5f;
+        standalone_glow.shape = satnav::SegmentShape::drift_glow;
+        standalone_glow.drift_glow_offset_m = -1.1f;
+        standalone_glow.drift_glow_intensity = 0.7f;
+        segs.push_back(standalone_glow);
+
         satnav::TraceWave wave;
         wave.advance(0.016f, 1.0f, 45.0f, 200.0f);
         satnav::DrivingLine cfg{};
         cfg.audio_reactive = true;
         const auto dl_frame = hud::build_gpu_driving_line_frame(segs, wave, cfg);
-        check(dl_frame.instances.size() == 7, "DrivingLineFrame packs arrows + drift glow");
+        check(dl_frame.instances.size() == 8, "DrivingLineFrame packs arrows + drift glow");
+        check(dl_frame.instances.back().kind == 1u &&
+              std::abs(dl_frame.instances.back().drift_offset_m + 1.1f) < 1e-4f,
+              "Standalone drift_glow segment packs only a kind=1 instance");
 
         hud::CameraSnapshot cam{};
         cam.valid = true;
@@ -664,30 +676,49 @@ int main(int argc, char** argv) try {
                 return lit;
             };
 
-            // 1. DSV path: visible above distant road in [0.01, 0.9]
-            rev_snap.depth_texture = depth_tex.Get();
-            rev_snap.overlay_depth_texture = nullptr;
+            // 1. DSV path: visible above distant road in captured [0.01, 0.9] viewport depth range
+            hud::SceneDepthSnapshot vp_snap = rev_snap;
+            vp_snap.depth_texture = depth_tex.Get();
+            vp_snap.overlay_depth_texture = nullptr;
+            vp_snap.min_depth = 0.01f;
+            vp_snap.max_depth = 0.9f;
+            vp_snap.has_viewport_depth = true;
             context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, ets2_road_depth, 0);
             context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
-            check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dist_frame, dist_cam, rev_snap),
-                  "Render distant arrows against ETS2 [0.01, 0.9] DSV depth");
-            check(count_lit() > 0, "Distant arrows remain visible in ETS2 [0.01, 0.9] DSV depth range");
+            check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dist_frame, dist_cam, vp_snap),
+                  "Render distant arrows against captured [0.01, 0.9] DSV depth");
+            check(count_lit() > 0, "Distant arrows remain visible in captured [0.01, 0.9] DSV depth range");
 
-            // 2. DSV path: occluded by closer vehicle in [0.01, 0.9]
+            // 2. DSV path: occluded by closer vehicle in captured [0.01, 0.9]
             context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, ets2_vehicle_depth, 0);
             context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
-            check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dist_frame, dist_cam, rev_snap),
+            check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dist_frame, dist_cam, vp_snap),
                   "Render distant arrows against closer vehicle DSV depth");
             check(count_lit() == 0, "Closer vehicle depth occludes distant arrows");
 
             // 3. DSV path: occluded by cab interior depth in [0.9, 1.0]
             context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, ets2_cab_depth, 0);
             context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
-            check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dist_frame, dist_cam, rev_snap),
+            check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dist_frame, dist_cam, vp_snap),
                   "Render distant arrows against cab [0.9, 1.0] DSV depth");
             check(count_lit() == 0, "Cab [0.9, 1.0] depth range occludes driving lines");
 
-            // 4. SRV path (mismatched depth resolution, e.g. upscaled render target)
+            // 4. DSV path: standard [0.0, 1.0] viewport occludes distant arrows behind a closer street car
+            // (regression: hardcoded MinDepth=0.01 inflated arrow Z above street cars at d=45m)
+            hud::SceneDepthSnapshot full_vp_snap = rev_snap;
+            full_vp_snap.depth_texture = depth_tex.Get();
+            full_vp_snap.overlay_depth_texture = nullptr;
+            full_vp_snap.min_depth = 0.0f;
+            full_vp_snap.max_depth = 1.0f;
+            full_vp_snap.has_viewport_depth = true;
+            const float full_vp_car_depth = 0.5f / 45.0f; // 0.0111 > 0.5/56 = 0.0089
+            context->ClearDepthStencilView(depth_dsv.Get(), D3D11_CLEAR_DEPTH, full_vp_car_depth, 0);
+            context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
+            check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dist_frame, dist_cam, full_vp_snap),
+                  "Render distant arrows against [0.0, 1.0] street-car DSV depth");
+            check(count_lit() == 0, "Closer street car occludes distant arrows when world viewport is [0.0, 1.0]");
+
+            // 5. SRV path (mismatched depth resolution, e.g. upscaled render target)
             D3D11_TEXTURE2D_DESC srv_dtd = dtd;
             srv_dtd.Width = kWidth / 2;
             srv_dtd.Height = kHeight / 2;
@@ -696,13 +727,13 @@ int main(int argc, char** argv) try {
             check(SUCCEEDED(device->CreateTexture2D(&srv_dtd, nullptr, &srv_depth_tex)), "Create half-res depth texture");
             check(SUCCEEDED(device->CreateDepthStencilView(srv_depth_tex.Get(), &dsvd, &srv_depth_dsv)), "Create half-res depth DSV");
 
-            hud::SceneDepthSnapshot srv_snap = rev_snap;
+            hud::SceneDepthSnapshot srv_snap = vp_snap;
             srv_snap.depth_texture = srv_depth_tex.Get();
             context->ClearDepthStencilView(srv_depth_dsv.Get(), D3D11_CLEAR_DEPTH, ets2_road_depth, 0);
             context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
             check(dl.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, dist_frame, dist_cam, srv_snap),
-                  "Render distant arrows against ETS2 [0.01, 0.9] SRV depth");
-            check(count_lit() > 0, "Distant arrows remain visible in ETS2 [0.01, 0.9] SRV depth range");
+                  "Render distant arrows against captured [0.01, 0.9] SRV depth");
+            check(count_lit() > 0, "Distant arrows remain visible in captured [0.01, 0.9] SRV depth range");
 
             context->ClearDepthStencilView(srv_depth_dsv.Get(), D3D11_CLEAR_DEPTH, ets2_vehicle_depth, 0);
             context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
