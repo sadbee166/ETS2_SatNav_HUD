@@ -685,6 +685,40 @@ int main(int argc, char** argv) try {
         check(draw_and_count(marker, 0.01f, &shifted_x) > 0 && shifted_x < marker_x - 20.0f,
               "Native projection jitter/center shifts the marker");
         check(draw_and_count(dl_frame, 0.01f) > 0, "Full route renders in the native pass");
+
+        // Verify all new cruise shapes (stroke, continuous strand, point, origami hinge) render cleanly.
+        {
+            std::vector<satnav::Segment> cruise_segs;
+            satnav::Segment stroke_seg{};
+            stroke_seg.start = {-0.75f, 0.05f, -8.0f};
+            stroke_seg.end = {-0.75f, 0.08f, -11.0f};
+            stroke_seg.center_distance_m = 9.5f;
+            stroke_seg.shape = satnav::SegmentShape::stroke;
+            stroke_seg.width_scale = 0.28f;
+            stroke_seg.use_segment_length = true;
+            cruise_segs.push_back(stroke_seg);
+
+            satnav::Segment pt_seg{};
+            pt_seg.start = {0.35f, 0.02f, -10.0f};
+            pt_seg.end = {0.35f, 0.02f, -11.0f};
+            pt_seg.center_distance_m = 10.5f;
+            pt_seg.shape = satnav::SegmentShape::point;
+            pt_seg.width_scale = 0.40f;
+            cruise_segs.push_back(pt_seg);
+
+            satnav::Segment ori_l{};
+            ori_l.start = {0.0f, 0.01f, -12.0f};
+            ori_l.end = {0.0f, 0.01f, -13.0f};
+            ori_l.center_distance_m = 12.5f;
+            ori_l.shape = satnav::SegmentShape::left_wing;
+            ori_l.roll_rad = -1.0f;
+            ori_l.hinge_inner = true;
+            cruise_segs.push_back(ori_l);
+
+            const auto cruise_frame = hud::build_gpu_driving_line_frame(cruise_segs, wave, cfg);
+            check(cruise_frame.instances.size() == 3, "Packs stroke, point, and hinged origami instances");
+            check(draw_and_count(cruise_frame, 0.01f) > 0, "New cruise shapes render visible pixels in DX11 pass");
+        }
         ComPtr<ID3D11RenderTargetView> restored_rtv;
         ComPtr<ID3D11DepthStencilView> restored_dsv;
         context->OMGetRenderTargets(1, &restored_rtv, &restored_dsv);

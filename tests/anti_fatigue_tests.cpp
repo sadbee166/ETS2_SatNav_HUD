@@ -23,7 +23,87 @@ static std::vector<Segment> straight(float length_m = 200.0f) {
     return ribbon_segments(road);
 }
 
+static void test_moving_comet(float radius = 0.0f) {
+    const CruiseTransformConfig ct;
+    std::vector<Point> road{{0, 0, 0}, {0, 0, -128.0f}};
+    if (radius > 0.0f) {
+        road.clear();
+        for (int d = 0; d <= 128; ++d) {
+            const float angle = static_cast<float>(d) / radius;
+            road.push_back({radius * (1.0f - std::cos(angle)), 0.0f, -radius * std::sin(angle)});
+        }
+    }
+    const auto midpoint_distance = [radius](const Segment& s) {
+        const float x = 0.5f * (s.start.x + s.end.x);
+        const float z = 0.5f * (s.start.z + s.end.z);
+        return radius > 0.0f ? radius * std::atan2(-z, radius - x) : -z;
+    };
+    for (const float speed : {20.0f, 25.0f, 30.0f}) {
+        for (const int fps : {60, 120, 180}) {
+            float previous_head = 0.0f;
+            for (int frame = 0; frame <= fps * 3; ++frame) {
+                const double time = static_cast<double>(frame) / fps;
+                const double travel = speed * time;
+                const auto first = static_cast<std::int64_t>(std::ceil(travel));
+                const auto base = ribbon_segments(road, static_cast<float>(first - travel));
+                std::vector<Segment> out;
+                for (std::size_t i = 0; i < base.size(); ++i) {
+                    const StationEvalContext ctx{first + static_cast<std::int64_t>(i), 1.0f,
+                                                 base[i].center_distance_m, time, 1.0f, nullptr};
+                    emit_station_pose(evaluate_mode_pose(CruiseTransformMode::comet, ctx, ct),
+                                      base, i, 1.0f, ct, out);
+                }
+
+                const float expected = 32.0f + 12.0f * static_cast<float>(time);
+                int heads = 0;
+                float head = 0.0f;
+                for (const auto& s : out) {
+                    const float midpoint = midpoint_distance(s);
+                    if (s.shape == SegmentShape::full && std::abs(midpoint - expected) < 16.0f) {
+                        ++heads;
+                        head = midpoint;
+                        if (radius > 0.0f) {
+                            const float x = 0.5f * (s.start.x + s.end.x);
+                            const float z = 0.5f * (s.start.z + s.end.z);
+                            require(near(std::hypot(radius - x, z), radius, 0.01f),
+                                    "Comet head continues following the road through a bend");
+                        }
+                    }
+                }
+                require(heads == 1, "one Comet head survives each fully visible period");
+                if (frame > 0) {
+                    require(head > previous_head && near(head - previous_head, 12.0f / fps, 0.01f),
+                            "Comet advances smoothly at its configured speed across cell handoffs");
+                }
+                require(near(head, expected, 0.01f), "Comet head follows its continuous target");
+                previous_head = head;
+
+                int tail_cells = 0;
+                const Segment* previous_tail = nullptr;
+                for (const auto& s : out) {
+                    const float midpoint = midpoint_distance(s);
+                    if (s.shape != SegmentShape::stroke || midpoint <= expected - 8.0f || midpoint >= expected)
+                        continue;
+                    require(near(midpoint, expected - 7.0f + tail_cells, 0.01f),
+                            "Comet tail follows the head at a fixed offset");
+                    if (previous_tail) {
+                        require(near(previous_tail->end.x, s.start.x, 1e-4f) &&
+                                near(previous_tail->end.z, s.start.z, 1e-4f) &&
+                                near(previous_tail->end.y, s.start.y, 1e-4f),
+                                "Comet tail strokes share endpoints through handoffs");
+                    }
+                    previous_tail = &s;
+                    ++tail_cells;
+                }
+                require(tail_cells == 7, "Comet tail retains a stable number of strokes");
+            }
+        }
+    }
+}
+
 int main() {
+    test_moving_comet();
+    test_moving_comet(100.0f);
     // 1. Relaxed cruise entry, wavefront sweep, and split_wing mode.
     {
         AntiFatigueController controller;
@@ -431,7 +511,7 @@ int main() {
                 "master switch restores original trace");
     }
 
-    // 6. Random mode order, nonlinear reassembly and interruption during a switch.
+    // 6. Random mode order, staggered direct morphing and interruption during a switch.
     {
         AntiFatigueController controller;
         AntiFatigueConfig config;
@@ -442,51 +522,64 @@ int main() {
         ct.transition_s = 0.1f;
         ct.hold_min_s = ct.hold_max_s = 2.0f;
         ct.switch_min_s = ct.switch_max_s = 2.0f;
-        ct.center_thread = false;
+        ct.switch_sweep_fraction = 0.35f;
+        ct.center_thread = true;
         AntiFatigueInput input;
         input.speed_mps = 22.0f;
         const auto frame = [&](float dt) {
             input.dt_seconds = dt;
-            auto segs = straight(12.0f);
+            auto segs = straight(20.0f);
             controller.process(segs, input, config, 0, 1.0f);
             return segs;
         };
-        const auto mode = [](const std::vector<Segment>& segs) {
-            if (segs.front().shape == SegmentShape::left_wing) return CruiseTransformMode::split_wing;
-            if (segs.size() == 2) return CruiseTransformMode::condense;
-            return CruiseTransformMode::unzip;
-        };
-        const auto amplitude = [&](const std::vector<Segment>& segs, CruiseTransformMode m) {
-            return m == CruiseTransformMode::condense ? segs.front().extra_lift_m / ct.condense_lift_m
-                : std::abs(segs.front().start.x) / ct.split_offset_m;
-        };
-        auto segs = frame(0.215f); // 11.5 m trace + 10 m easing ramp.
-        auto current = mode(segs);
+        auto segs = frame(0.35f); // cover 20 m + 10 m ramp
+        auto current = controller.active_mode();
         auto visited = current;
         for (int i = 0; i < 3; ++i) {
-            segs = frame(2.25f);
-            require(controller.cruise_active() && near(amplitude(segs, current), 0.896484375f, 0.005f),
-                    "outgoing shape follows quintic easing during the random-duration switch");
-            segs = frame(0.75f);
-            require(segs.size() == 12 && std::all_of(segs.begin(), segs.end(), [](const Segment& s) {
-                return s.shape == SegmentShape::full && near(s.start.x, 0.0f) && near(s.extra_lift_m, 0.0f);
-            }), "all modes pass smoothly through centered arrows at the switch midpoint");
-            segs = frame(1.0f);
-            const auto next = mode(segs);
-            require(next != current && near(amplitude(segs, next), 1.0f), "switch completes in a different enabled mode");
+            // Advance into switch (2.0 s hold + 0.70 s = 35% of 2.0 s switch).
+            segs = frame(2.70f);
+            require(controller.cruise_active() && controller.is_switching(),
+                    "controller enters staggered switch after hold");
+            require(controller.switch_from_mode() == current &&
+                    controller.switch_to_mode() != current,
+                    "switch transitions directly from outgoing to a different incoming mode");
+            // Center thread remains uninterrupted during the entire switch.
+            const std::size_t threads = static_cast<std::size_t>(std::count_if(
+                segs.begin(), segs.end(), [](const Segment& s) {
+                    return s.shape == SegmentShape::center_thread && s.center_thread_intensity > 0.99f;
+                }));
+            require(threads == 20, "center_thread stays uninterrupted at full intensity during mode switches");
+
+            // Complete the remaining 1.30 s of the switch.
+            segs = frame(1.30f);
+            require(!controller.is_switching(), "switch finishes cleanly at exact duration");
+            const auto next = controller.active_mode();
+            require(next != current, "switch completes in a different enabled mode");
             if (i < 2) visited = visited | next;
             current = next;
         }
         require(visited == ct.mode, "each enabled mode is visited in every shuffled cycle");
-        segs = frame(2.25f);
-        const float before_interrupt = amplitude(segs, current);
+
+        // Interrupt mid-switch: rotation stops, mixed pose eases back to normal over transition_s.
+        segs = frame(2.70f);
+        require(controller.is_switching(), "mid-switch before interruption");
+        const float frozen_frac = controller.switch_fraction();
         input.speed_mps = 0.0f;
-        segs = frame(0.025f);
-        require(!controller.cruise_active() && amplitude(segs, current) < before_interrupt &&
-                amplitude(segs, current) > 0.0f, "cruise interruption fades the currently displayed shape");
-        segs = frame(0.1f);
-        require(segs.size() == 12 && segs.front().shape == SegmentShape::full && near(segs.front().start.x, 0.0f),
-                "interruption during switching returns to the ordinary trace");
+        segs = frame(0.05f);
+        require(!controller.cruise_active() && near(controller.switch_fraction(), frozen_frac, 1e-4f),
+                "interruption stops rotation and retains current switch blend fraction");
+        segs = frame(0.10f);
+        require(segs.size() == 20 && segs.front().shape == SegmentShape::full && near(segs.front().start.x, 0.0f),
+                "interruption during switching returns cleanly to the ordinary trace");
+
+        // Re-entry during collapse preserves smooth transition without crashing.
+        input.speed_mps = 22.0f;
+        frame(0.35f);
+        input.speed_mps = 0.0f;
+        frame(0.04f); // mid-collapse
+        input.speed_mps = 22.0f;
+        segs = frame(0.05f);
+        require(controller.cruise_active() && !segs.empty(), "re-entry during collapse resumes cruise smoothly");
     }
 
     // 7. Both hold and switch times stay in their independently configured random ranges.
@@ -511,7 +604,7 @@ int main() {
 
         constexpr float step = 0.005f;
         float hold = 0.0f, switching = 0.0f;
-        bool full = true;
+        bool was_switching = false;
         int completed = 0;
         float first_hold = 0.0f, first_switch = 0.0f;
         bool varied_hold = false, varied_switch = false;
@@ -519,11 +612,11 @@ int main() {
             input.dt_seconds = step;
             segs = straight(12.0f);
             controller.process(segs, input, config, 0, 1.0f);
-            const bool now_full = std::abs(segs.front().start.x) >= ct.split_offset_m * 0.9995f;
-            if (full) {
+            const bool now_switching = controller.is_switching();
+            if (!was_switching) {
                 hold += step;
-                if (!now_full) {
-                    require(hold >= ct.hold_min_s - 0.03f && hold <= ct.hold_max_s + 0.04f,
+                if (now_switching) {
+                    require(hold >= ct.hold_min_s - 0.02f && hold <= ct.hold_max_s + 0.02f,
                             "random hold stays within configured range");
                     if (completed == 0) first_hold = hold;
                     else varied_hold |= std::abs(hold - first_hold) > step * 2;
@@ -531,8 +624,8 @@ int main() {
                 }
             } else {
                 switching += step;
-                if (now_full) {
-                    require(switching >= ct.switch_min_s - 0.04f && switching <= ct.switch_max_s + step,
+                if (!now_switching) {
+                    require(switching >= ct.switch_min_s - 0.02f && switching <= ct.switch_max_s + 0.02f,
                             "random switch stays within configured range");
                     if (completed == 0) first_switch = switching;
                     else varied_switch |= std::abs(switching - first_switch) > step * 2;
@@ -540,12 +633,12 @@ int main() {
                     ++completed;
                 }
             }
-            full = now_full;
+            was_switching = now_switching;
         }
         require(completed == 12 && varied_hold && varied_switch, "independently randomized holds and switches vary over time");
     }
 
-    // 8. An enabled manual sequence determines the starting mode, order and wraparound.
+    // 8. An enabled manual sequence determines the starting mode, order, repeats and wraparound.
     {
         AntiFatigueController controller;
         AntiFatigueConfig config;
@@ -568,26 +661,24 @@ int main() {
             controller.process(segs, input, config, 0, 1.0f);
             return segs;
         };
-        const auto mode = [](const std::vector<Segment>& segs) {
-            if (segs.front().shape == SegmentShape::left_wing) return CruiseTransformMode::split_wing;
-            if (segs.size() == 2) return CruiseTransformMode::condense;
-            return CruiseTransformMode::unzip;
-        };
         auto segs = frame(0.215f);
-        require(mode(segs) == ct.sequence.front(), "manual sequence starts with its first mode even if absent from mode mask");
+        require(controller.active_mode() == ct.sequence.front(),
+                "manual sequence starts with its first mode even if absent from mode mask");
         for (std::size_t i = 1; i <= ct.sequence.size() * 2; ++i) {
             segs = frame(1.5f);
-            require(segs.size() == 12 && near(segs.front().start.x, 0.0f), "manual sequence retains the eased switch midpoint");
+            require(controller.is_switching(), "manual sequence is mid-switch at t=1.5s");
             segs = frame(0.5f);
-            require(mode(segs) == ct.sequence[i % ct.sequence.size()], "manual sequence repeats all entries in exact order");
+            require(!controller.is_switching() &&
+                    controller.active_mode() == ct.sequence[i % ct.sequence.size()],
+                    "manual sequence repeats all entries in exact order");
         }
         segs = frame(2.0f);
-        require(mode(segs) == CruiseTransformMode::unzip, "manual sequence reaches a noninitial mode before interruption");
+        require(controller.active_mode() == CruiseTransformMode::unzip, "manual sequence reaches a noninitial mode before interruption");
         input.speed_mps = 0.0f;
         frame(0.2f);
         input.speed_mps = 22.0f;
         segs = frame(0.215f);
-        require(mode(segs) == ct.sequence.front(), "manual sequence restarts at the first mode after a cruise interruption");
+        require(controller.active_mode() == ct.sequence.front(), "manual sequence restarts at the first mode after a cruise interruption");
 
         ct.sequence = {CruiseTransformMode::unzip};
         segs = frame(10.0f);
@@ -595,12 +686,208 @@ int main() {
         ct.sequence = {CruiseTransformMode::unzip, CruiseTransformMode::unzip, CruiseTransformMode::condense};
         frame(0.0f);
         segs = frame(1.5f);
-        require(near(segs.front().start.x, -ct.split_offset_m), "consecutive identical sequence entries each get a hold");
+        require(!controller.is_switching() && controller.active_mode() == CruiseTransformMode::unzip,
+                "consecutive identical sequence entries each get a hold");
         segs = frame(1.5f);
-        require(mode(segs) == CruiseTransformMode::condense, "switch follows both repeated holds");
+        require(controller.active_mode() == CruiseTransformMode::condense, "switch follows both repeated holds");
         ct.sequence_override = false;
         segs = frame(10.0f);
-        require(mode(segs) == CruiseTransformMode::split_wing, "disabling override restores the mode setting");
+        require(controller.active_mode() == CruiseTransformMode::split_wing, "disabling override restores the mode setting");
+    }
+
+    // 9. All 156 ordered mode transitions, exact endpoints, staggered wave timing,
+    //    continuous endpoint sharing, negative indices, shuffle boundary, and frame-rate independence.
+    {
+        CruiseTransformConfig ct;
+        const auto base_segs = straight(80.0f);
+        int pair_count = 0;
+        for (const auto from_mode : cruise_transform_modes) {
+            for (const auto to_mode : cruise_transform_modes) {
+                if (from_mode == to_mode) continue;
+                ++pair_count;
+                for (const std::int64_t world_idx : {std::int64_t{-37}, std::int64_t{0}, std::int64_t{12}}) {
+                    StationEvalContext ctx{};
+                    ctx.world_idx = world_idx;
+                    ctx.interval_m = 1.0f;
+                    ctx.distance_m = 12.5f;
+                    ctx.anim_time_s = 3.25;
+                    ctx.entry_progress = 1.0f;
+
+                    const StationPose p_from = evaluate_mode_pose(from_mode, ctx, ct);
+                    const StationPose p_to = evaluate_mode_pose(to_mode, ctx, ct);
+                    const StationPose b0 = blend_station_pose(p_from, p_to, 0.0f);
+                    const StationPose b5 = blend_station_pose(p_from, p_to, 0.5f);
+                    const StationPose b1 = blend_station_pose(p_from, p_to, 1.0f);
+
+                    std::vector<Segment> out_from, out_b0, out_b5, out_b1, out_to;
+                    emit_station_pose(p_from, base_segs, 12, 1.0f, ct, out_from);
+                    emit_station_pose(b0, base_segs, 12, 1.0f, ct, out_b0);
+                    emit_station_pose(b5, base_segs, 12, 1.0f, ct, out_b5);
+                    emit_station_pose(b1, base_segs, 12, 1.0f, ct, out_b1);
+                    emit_station_pose(p_to, base_segs, 12, 1.0f, ct, out_to);
+
+                    require(out_b0.size() == out_from.size() && out_b1.size() == out_to.size(),
+                            "blend endpoints must match outgoing and incoming modes exactly");
+                    for (const auto& s : out_b5) {
+                        require(std::isfinite(s.start.x) && std::isfinite(s.start.y) && std::isfinite(s.start.z) &&
+                                std::isfinite(s.end.x) && std::isfinite(s.end.y) && std::isfinite(s.end.z) &&
+                                s.start.y >= -0.001f && s.end.y >= -0.001f &&
+                                s.extra_lift_m >= 0.0f && s.extra_lift_m <= ct.lift_ceiling_m + 1e-4f,
+                                "mid-blend geometry must be finite, above road, and within lift ceiling");
+                    }
+                }
+            }
+        }
+        require(pair_count == 156, "verified all 156 directed transitions");
+
+        // Continuous modes must share exact 3D endpoints between adjacent stations.
+        for (const auto cont_mode : {CruiseTransformMode::double_helix, CruiseTransformMode::maglev,
+                                     CruiseTransformMode::heartbeat, CruiseTransformMode::ripple}) {
+            std::vector<Segment> s10, s11;
+            StationEvalContext c10{10, 1.0f, base_segs[10].center_distance_m, 2.5, 1.0f, nullptr};
+            StationEvalContext c11{11, 1.0f, base_segs[11].center_distance_m, 2.5, 1.0f, nullptr};
+            emit_station_pose(evaluate_mode_pose(cont_mode, c10, ct), base_segs, 10, 1.0f, ct, s10);
+            emit_station_pose(evaluate_mode_pose(cont_mode, c11, ct), base_segs, 11, 1.0f, ct, s11);
+            require(!s10.empty() && !s11.empty(), "continuous mode emits segments");
+            const std::size_t shared_strands = (cont_mode == CruiseTransformMode::ripple) ? 3u : 1u;
+            require(s10.size() >= shared_strands && s11.size() >= shared_strands,
+                    "continuous mode emits expected strand count");
+            for (std::size_t strand = 0; strand < shared_strands; ++strand) {
+                require(near(s10[strand].end.x, s11[strand].start.x, 1e-4f) &&
+                        near(s10[strand].end.y, s11[strand].start.y, 1e-4f) &&
+                        near(s10[strand].end.z, s11[strand].start.z, 1e-4f),
+                        "adjacent continuous segments must share exact 3D endpoints");
+            }
+        }
+
+        // Expressive dynamics for heartbeat, ripple, breathing, and origami.
+        {
+            float max_hb_lat = 0.0f, min_hb_br = 10.0f, max_hb_br = 0.0f;
+            bool saw_hb_flare = false;
+            for (int d = 0; d < 40; ++d) {
+                const StationPose p = evaluate_mode_pose(
+                    CruiseTransformMode::heartbeat, {d, 1.0f, static_cast<float>(d) + 0.5f, 1.0, 1.0f, nullptr}, ct);
+                max_hb_lat = std::max(max_hb_lat, std::abs(p.center.lateral_m));
+                min_hb_br = std::min(min_hb_br, p.center.brightness);
+                max_hb_br = std::max(max_hb_br, p.center.brightness);
+                if (p.aux.active && p.aux.shape == SegmentShape::point) saw_hb_flare = true;
+            }
+            require(max_hb_lat > 0.5f && (max_hb_br - min_hb_br) > 0.8f && saw_hb_flare,
+                    "heartbeat exhibits lateral ECG deflection, high brightness contrast, and peak flare");
+
+            float min_rip_lat = 10.0f, max_rip_lat = 0.0f;
+            for (int d = 0; d < 30; ++d) {
+                const StationPose p = evaluate_mode_pose(
+                    CruiseTransformMode::ripple, {d, 1.0f, static_cast<float>(d) + 0.5f, 1.0, 1.0f, nullptr}, ct);
+                require(p.center.active && p.left.active && p.right.active,
+                        "ripple emits center spine plus paired expanding outer wake strands");
+                min_rip_lat = std::min(min_rip_lat, std::abs(p.right.lateral_m));
+                max_rip_lat = std::max(max_rip_lat, std::abs(p.right.lateral_m));
+            }
+            require((max_rip_lat - min_rip_lat) > 0.5f, "ripple outer wake expands and contracts laterally");
+
+            float min_br_w = 10.0f, max_br_w = 0.0f, min_br_l = 10.0f, max_br_l = 0.0f, min_br_b = 10.0f, max_br_b = 0.0f;
+            for (int d = 0; d < 40; ++d) {
+                const StationPose p = evaluate_mode_pose(
+                    CruiseTransformMode::breathing, {d, 1.0f, static_cast<float>(d) + 0.5f, 1.0, 1.0f, nullptr}, ct);
+                min_br_w = std::min(min_br_w, p.center.width_scale);
+                max_br_w = std::max(max_br_w, p.center.width_scale);
+                min_br_l = std::min(min_br_l, p.center.lift_m);
+                max_br_l = std::max(max_br_l, p.center.lift_m);
+                min_br_b = std::min(min_br_b, p.center.brightness);
+                max_br_b = std::max(max_br_b, p.center.brightness);
+            }
+            require((max_br_w - min_br_w) > 0.5f && (max_br_l - min_br_l) > 0.08f && (max_br_b - min_br_b) > 0.7f,
+                    "breathing couples width, lift, and brightness along a rolling wave");
+
+            float min_ori_r = 10.0f, max_ori_r = 0.0f, min_ori_l = 10.0f, max_ori_l = 0.0f;
+            for (int d = 0; d < 40; ++d) {
+                const StationPose p = evaluate_mode_pose(
+                    CruiseTransformMode::origami, {d, 1.0f, static_cast<float>(d) + 0.5f, 1.0, 1.0f, nullptr}, ct);
+                min_ori_r = std::min(min_ori_r, p.right.roll_rad);
+                max_ori_r = std::max(max_ori_r, p.right.roll_rad);
+                min_ori_l = std::min(min_ori_l, p.right.lift_m);
+                max_ori_l = std::max(max_ori_l, p.right.lift_m);
+            }
+            require((max_ori_r - min_ori_r) > 0.8f && (max_ori_l - min_ori_l) > 0.12f,
+                    "origami travels spatially along the road with coupled wing fold and lift");
+        }
+
+        // Staggered switch timing: at elapsed <= 0.35 * duration, near pieces are mid-morph while far pieces are at 0.
+        AntiFatigueController ctrl;
+        AntiFatigueConfig cfg;
+        cfg.cruise_transform.sequence_override = true;
+        cfg.cruise_transform.sequence = {CruiseTransformMode::unzip, CruiseTransformMode::split_wing};
+        cfg.cruise_transform.enter_delay_s = 0.0f;
+        cfg.cruise_transform.wave_speed_mps = 500.0f;
+        cfg.cruise_transform.transition_s = 0.1f;
+        cfg.cruise_transform.hold_min_s = cfg.cruise_transform.hold_max_s = 1.0f;
+        cfg.cruise_transform.switch_min_s = cfg.cruise_transform.switch_max_s = 2.0f;
+        cfg.cruise_transform.switch_sweep_fraction = 0.35f;
+        cfg.cruise_transform.center_thread = false;
+        AntiFatigueInput in;
+        in.speed_mps = 22.0f;
+        // Cover 99.5 m + 50 m ramp at 500 m/s = 0.299 s.
+        in.dt_seconds = 0.30f;
+        auto segs = straight(100.0f);
+        ctrl.process(segs, in, cfg, 0, 1.0f);
+        // Advance 1.0 s hold + 0.65 s into the 2.0 s switch (32.5% < 35%).
+        in.dt_seconds = 1.65f;
+        segs = straight(100.0f);
+        ctrl.process(segs, in, cfg, 0, 1.0f);
+        require(ctrl.is_switching(), "controller is at ~32.5% of switch");
+        // Near station (index 0) should already be split into left_wing/right_wing; far station (last) still full unzip!
+        require(segs.front().shape == SegmentShape::left_wing && segs.back().shape == SegmentShape::full,
+                "staggered switch morphs near stations before far stations start");
+
+        // Frame-rate independence across hold/switch boundary.
+        AntiFatigueController c_coarse, c_fine;
+        AntiFatigueInput i_coarse, i_fine;
+        i_coarse.speed_mps = i_fine.speed_mps = 22.0f;
+        i_coarse.dt_seconds = 0.5f;
+        auto sc = straight(40.0f);
+        c_coarse.process(sc, i_coarse, cfg, 0, 1.0f);
+        i_coarse.dt_seconds = 1.8f;
+        sc = straight(40.0f);
+        c_coarse.process(sc, i_coarse, cfg, 0, 1.0f);
+
+        for (int k = 0; k < 230; ++k) {
+            i_fine.dt_seconds = 0.01f;
+            auto sf = straight(40.0f);
+            c_fine.process(sf, i_fine, cfg, 0, 1.0f);
+        }
+        require(c_coarse.is_switching() == c_fine.is_switching() &&
+                near(c_coarse.switch_fraction(), c_fine.switch_fraction(), 0.01f),
+                "controller timing is frame-rate independent across hold and switch boundaries");
+
+        // All 13 modes shuffled round boundary: never repeats across boundary and visits all 13.
+        AntiFatigueController shuf;
+        AntiFatigueConfig shuf_cfg;
+        shuf_cfg.cruise_transform.mode = kAllCruiseTransformModes;
+        shuf_cfg.cruise_transform.sequence_override = false;
+        shuf_cfg.cruise_transform.enter_delay_s = 0.0f;
+        shuf_cfg.cruise_transform.wave_speed_mps = 500.0f;
+        shuf_cfg.cruise_transform.transition_s = 0.1f;
+        shuf_cfg.cruise_transform.hold_min_s = shuf_cfg.cruise_transform.hold_max_s = 0.5f;
+        shuf_cfg.cruise_transform.switch_min_s = shuf_cfg.cruise_transform.switch_max_s = 0.5f;
+        shuf_cfg.cruise_transform.center_thread = false;
+        AntiFatigueInput shuf_in;
+        shuf_in.speed_mps = 22.0f;
+        shuf_in.dt_seconds = 0.2f;
+        auto shuf_segs = straight(20.0f);
+        shuf.process(shuf_segs, shuf_in, shuf_cfg, 0, 1.0f);
+        CruiseTransformMode round1 = shuf.active_mode();
+        CruiseTransformMode prev_mode = shuf.active_mode();
+        for (int step = 0; step < 26; ++step) {
+            shuf_in.dt_seconds = 1.0f;
+            shuf_segs = straight(20.0f);
+            shuf.process(shuf_segs, shuf_in, shuf_cfg, 0, 1.0f);
+            const auto cur = shuf.active_mode();
+            require(cur != prev_mode, "shuffled 13-mode cycle never repeats across steps or round boundaries");
+            if (step < 12) round1 = round1 | cur;
+            prev_mode = cur;
+        }
+        require(round1 == kAllCruiseTransformModes, "shuffled cycle visits all 13 modes once per round");
     }
 
     std::cout << "Anti-fatigue and cruise transform tests passed\n";

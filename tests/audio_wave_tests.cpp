@@ -1,4 +1,5 @@
 #include "route/audio_wave.hpp"
+#include "route/cruise_pose.hpp"
 #include "route/route.hpp"
 
 #include <algorithm>
@@ -219,5 +220,71 @@ int main() {
         low_s.process(quiet.data(), 4096, b_lo, p_lo);
         high_s.process(quiet.data(), 4096, b_hi, p_hi);
         require(b_hi[mid_idx] > b_lo[mid_idx] + 0.25f, "higher sensitivity must boost quiet spectrum bars");
+    }
+
+    // Cruise mode audio integration tests (silence, isolated & overlapping pulses, morph blending).
+    {
+        TraceWave pulse_wave;
+        pulse_wave.advance(0.016f, 1.0f, 64.0f, 300.0f);
+        // Advance 0.5 s -> spot at 10 + 32 = 42 m, then launch a second spot at 10 m.
+        for (int i = 0; i < 50; ++i) pulse_wave.advance(0.01f, 0.0f, 64.0f, 300.0f);
+        pulse_wave.advance(0.01f, 0.9f, 64.0f, 300.0f);
+        std::array<WaveSpot, TraceWave::max_active_spots> spots{};
+        const std::size_t spot_count = pulse_wave.copy_active_spots(spots.data(), spots.size());
+        require(spot_count == 2, "two overlapping audio pulses active");
+
+        AudioPulseContext active_audio{&pulse_wave, spots.data(), spot_count, 4.0f, 250.0f, 1.0f, 1.0f, 1.0f};
+        CruiseTransformConfig ct{};
+
+        // Silence leaves complete base animation running for every mode.
+        for (const auto m : cruise_transform_modes) {
+            StationEvalContext silent_ctx{0, 1.0f, 10.0f, 2.0, 1.0f, nullptr};
+            const StationPose p = evaluate_mode_pose(m, silent_ctx, ct);
+            require(p.center.active || p.left.active || p.right.active || m == CruiseTransformMode::comet,
+                    "base animation runs in silence");
+        }
+
+        // Comet: passing pulse draws secondary short tail behind its peak (at distance 8 m behind spot at ~10.6 m).
+        StationEvalContext comet_ctx{8, 1.0f, 8.5f, 0.0, 1.0f, &active_audio};
+        const StationPose comet_p = evaluate_mode_pose(CruiseTransformMode::comet, comet_ctx, ct);
+        require(comet_p.aux.active && comet_p.aux.shape == SegmentShape::stroke && comet_p.aux.brightness > 0.1f,
+                "comet draws secondary trailing tail behind active bass pulse");
+
+        // Double helix: widens locally by up to 15% without resetting phase.
+        StationEvalContext helix_silent{42, 1.0f, 42.6f, 3.0, 1.0f, nullptr};
+        StationEvalContext helix_pulsed = helix_silent;
+        helix_pulsed.audio = &active_audio;
+        const StationPose h0 = evaluate_mode_pose(CruiseTransformMode::double_helix, helix_silent, ct);
+        const StationPose h1 = evaluate_mode_pose(CruiseTransformMode::double_helix, helix_pulsed, ct);
+        require(std::abs(h1.left.lateral_m) >= std::abs(h0.left.lateral_m) &&
+                std::abs(h1.left.lateral_m) <= std::abs(h0.left.lateral_m) * 1.16f + 1e-4f,
+                "double_helix widens locally by up to 15% on bass pulse");
+
+        // Origami: tightens fold within origami_max_deg on bass pulse.
+        StationEvalContext ori_silent{42, 1.0f, 42.6f, 0.0, 1.0f, nullptr};
+        StationEvalContext ori_pulsed = ori_silent;
+        ori_pulsed.audio = &active_audio;
+        const StationPose o0 = evaluate_mode_pose(CruiseTransformMode::origami, ori_silent, ct);
+        const StationPose o1 = evaluate_mode_pose(CruiseTransformMode::origami, ori_pulsed, ct);
+        const float max_rad = ct.origami_max_deg * std::numbers::pi_v<float> / 180.0f;
+        require(o1.right.roll_rad > o0.right.roll_rad && o1.right.roll_rad <= max_rad + 1e-4f,
+                "origami tightens fold on bass pulse within max angle limit");
+
+        // Morse: all pieces of the same dash share identical audio midpoint distance.
+        StationEvalContext m1{5, 1.0f, 15.0f, 0.0, 1.0f, &active_audio}; // pos=5 inside [4,10) dash
+        StationEvalContext m2{8, 1.0f, 18.0f, 0.0, 1.0f, &active_audio}; // pos=8 inside [4,10) dash
+        const StationPose mp1 = evaluate_mode_pose(CruiseTransformMode::morse, m1, ct);
+        const StationPose mp2 = evaluate_mode_pose(CruiseTransformMode::morse, m2, ct);
+        require(mp1.center.active && mp2.center.active &&
+                std::abs(mp1.center.audio_distance_m - mp2.center.audio_distance_m) < 0.01f,
+                "morse lights each stroke as a single unit at its midpoint");
+
+        // Morph blending: audio weights blend cleanly without doubling or vanishing.
+        const StationPose r0 = evaluate_mode_pose(CruiseTransformMode::runway, {0, 1.0f, 10.0f, 1.0, 1.0f, &active_audio}, ct);
+        const StationPose m0 = evaluate_mode_pose(CruiseTransformMode::maglev, {0, 1.0f, 10.0f, 1.0, 1.0f, &active_audio}, ct);
+        const StationPose blended = blend_station_pose(r0, m0, 0.5f);
+        require(blended.left.active && blended.left.audio_glow_weight > 0.9f &&
+                blended.left.audio_glow_weight <= 1.3f,
+                "blended audio glow weight neither doubles nor vanishes mid-switch");
     }
 }

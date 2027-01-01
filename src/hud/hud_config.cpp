@@ -62,9 +62,19 @@ constexpr std::size_t cruise_transform_key_count = 13;
 
 const char* format_cruise_mode(CruiseTransformMode mode) {
     switch (mode) {
+    case CruiseTransformMode::split_wing: return "split_wing";
     case CruiseTransformMode::unzip: return "unzip";
     case CruiseTransformMode::condense: return "condense";
-    case CruiseTransformMode::split_wing:
+    case CruiseTransformMode::comet: return "comet";
+    case CruiseTransformMode::morse: return "morse";
+    case CruiseTransformMode::constellation: return "constellation";
+    case CruiseTransformMode::double_helix: return "double_helix";
+    case CruiseTransformMode::runway: return "runway";
+    case CruiseTransformMode::maglev: return "maglev";
+    case CruiseTransformMode::origami: return "origami";
+    case CruiseTransformMode::breathing: return "breathing";
+    case CruiseTransformMode::heartbeat: return "heartbeat";
+    case CruiseTransformMode::ripple: return "ripple";
     default: return "split_wing";
     }
 }
@@ -73,8 +83,84 @@ bool parse_cruise_mode(std::string_view v, CruiseTransformMode& out) {
     if (v == "split_wing") { out = CruiseTransformMode::split_wing; return true; }
     if (v == "unzip") { out = CruiseTransformMode::unzip; return true; }
     if (v == "condense") { out = CruiseTransformMode::condense; return true; }
+    if (v == "comet") { out = CruiseTransformMode::comet; return true; }
+    if (v == "morse") { out = CruiseTransformMode::morse; return true; }
+    if (v == "constellation") { out = CruiseTransformMode::constellation; return true; }
+    if (v == "double_helix") { out = CruiseTransformMode::double_helix; return true; }
+    if (v == "runway") { out = CruiseTransformMode::runway; return true; }
+    if (v == "maglev") { out = CruiseTransformMode::maglev; return true; }
+    if (v == "origami") { out = CruiseTransformMode::origami; return true; }
+    if (v == "breathing") { out = CruiseTransformMode::breathing; return true; }
+    if (v == "heartbeat") { out = CruiseTransformMode::heartbeat; return true; }
+    if (v == "ripple") { out = CruiseTransformMode::ripple; return true; }
     return false;
 }
+
+struct CruiseFloatSetting {
+    const char* key;
+    float CruiseTransformConfig::*value;
+    float min_val;
+    float max_val;
+    int precision;
+    const char* comment;
+};
+
+constexpr CruiseFloatSetting cruise_ext_floats[] = {
+    {"switch_sweep_fraction", &CruiseTransformConfig::switch_sweep_fraction, 0.0f, 0.85f, 2,
+     "Fraction of switch duration spent staggering the morph wave from truck to horizon [0.00 .. 0.85].\n; 切换时长中用于从车头向地平线波浪推进的比例 [0.00 .. 0.85]。"},
+    {"lift_ceiling_m", &CruiseTransformConfig::lift_ceiling_m, 0.05f, 1.50f, 2,
+     "Shared maximum vertical lift across overlapping mode and audio effects (m) [0.05 .. 1.50].\n; 模式变形与音频脉冲叠加时的共享最大抬升高度（米）[0.05 .. 1.50]。"},
+    {"comet_spacing_m", &CruiseTransformConfig::comet_spacing_m, 8.0f, 120.0f, 1,
+     "Distance between comet arrowheads in comet mode (m) [8.0 .. 120.0].\n; comet 模式下彗星箭头之间的间距（米）[8.0 .. 120.0]。"},
+    {"comet_tail_m", &CruiseTransformConfig::comet_tail_m, 2.0f, 30.0f, 1,
+     "Tapering tail length behind each comet arrowhead (m) [2.0 .. 30.0].\n; comet 模式下每个彗星箭头的渐变尾迹长度（米）[2.0 .. 30.0]。"},
+    {"comet_speed_mps", &CruiseTransformConfig::comet_speed_mps, 1.0f, 60.0f, 1,
+     "Forward speed of comets relative to the truck (m/s) [1.0 .. 60.0].\n; comet 模式下彗星相对卡车的前进速度（米/秒）[1.0 .. 60.0]。"},
+    {"morse_unit_m", &CruiseTransformConfig::morse_unit_m, 0.5f, 8.0f, 2,
+     "Base unit length in morse mode: dot = 1x, dash = 3x, gap = 1x (m) [0.50 .. 8.00].\n; morse 模式基准单位长度：点为 1 倍、划为 3 倍、间隔为 1 倍（米）[0.50 .. 8.00]。"},
+    {"constellation_spacing_m", &CruiseTransformConfig::constellation_spacing_m, 1.5f, 16.0f, 1,
+     "Longitudinal spacing between constellation points (m) [1.5 .. 16.0].\n; constellation 模式下星点的纵向间距（米）[1.5 .. 16.0]。"},
+    {"constellation_spread_m", &CruiseTransformConfig::constellation_spread_m, 0.05f, 1.50f, 2,
+     "Maximum lateral jitter from centerline in constellation mode (m) [0.05 .. 1.50].\n; constellation 模式下星点相对中心线的最大横向偏移（米）[0.05 .. 1.50]。"},
+    {"helix_wavelength_m", &CruiseTransformConfig::helix_wavelength_m, 16.0f, 200.0f, 1,
+     "Spatial wavelength of one full turn in double_helix mode (m) [16.0 .. 200.0].\n; double_helix 模式双螺旋单圈空间波长（米）[16.0 .. 200.0]。"},
+    {"helix_radius_m", &CruiseTransformConfig::helix_radius_m, 0.15f, 2.00f, 2,
+     "Lateral radius of each strand in double_helix mode (m) [0.15 .. 2.00].\n; double_helix 模式双螺旋每股的横向半径（米）[0.15 .. 2.00]。"},
+    {"helix_height_m", &CruiseTransformConfig::helix_height_m, 0.02f, 0.50f, 2,
+     "Vertical amplitude of each strand above its raised baseline in double_helix mode (m) [0.02 .. 0.50].\n; double_helix 模式双螺旋每股相对抬升基准的垂直振幅（米）[0.02 .. 0.50]。"},
+    {"helix_period_s", &CruiseTransformConfig::helix_period_s, 2.0f, 60.0f, 1,
+     "Seconds per full rotation in double_helix mode (s) [2.0 .. 60.0].\n; double_helix 模式双螺旋旋转一周的周期（秒）[2.0 .. 60.0]。"},
+    {"runway_spacing_m", &CruiseTransformConfig::runway_spacing_m, 2.0f, 24.0f, 1,
+     "Longitudinal spacing between paired markers in runway mode (m) [2.0 .. 24.0].\n; runway 模式下成对跑道灯标的纵向间距（米）[2.0 .. 24.0]。"},
+    {"maglev_crossbar_m", &CruiseTransformConfig::maglev_crossbar_m, 2.0f, 32.0f, 1,
+     "Longitudinal spacing between crossbars in maglev mode (m) [2.0 .. 32.0].\n; maglev 模式下轨道横杆的纵向间距（米）[2.0 .. 32.0]。"},
+    {"origami_max_deg", &CruiseTransformConfig::origami_max_deg, 10.0f, 88.0f, 1,
+     "Maximum inward fold angle in origami mode (deg) [10.0 .. 88.0].\n; origami 模式折翼向内折叠的最大角度（度）[10.0 .. 88.0]。"},
+    {"origami_period_s", &CruiseTransformConfig::origami_period_s, 1.5f, 30.0f, 1,
+     "Full fold-unfold wave period in origami mode (s) [1.5 .. 30.0].\n; origami 模式折叠波完整周期（秒）[1.5 .. 30.0]。"},
+    {"origami_wavelength_m", &CruiseTransformConfig::origami_wavelength_m, 8.0f, 120.0f, 1,
+     "Spatial wavelength of the traveling fold cascade in origami mode (m) [8.0 .. 120.0].\n; origami 模式下行进折翼波浪的空间波长（米）[8.0 .. 120.0]。"},
+    {"origami_lift_m", &CruiseTransformConfig::origami_lift_m, 0.0f, 0.50f, 2,
+     "Peak vertical lift at the fold crest in origami mode (m) [0.00 .. 0.50].\n; origami 模式折翼波峰处的最大抬升高度（米）[0.00 .. 0.50]。"},
+    {"breathing_amplitude", &CruiseTransformConfig::breathing_amplitude, 0.05f, 0.65f, 2,
+     "Relative width variation amplitude in breathing mode [0.05 .. 0.65].\n; breathing 模式箭头宽度周期变化的相对幅度 [0.05 .. 0.65]。"},
+    {"breathing_period_s", &CruiseTransformConfig::breathing_period_s, 1.5f, 30.0f, 1,
+     "Full breath cycle period in breathing mode (s) [1.5 .. 30.0].\n; breathing 模式完整呼吸周期（秒）[1.5 .. 30.0]。"},
+    {"breathing_wavelength_m", &CruiseTransformConfig::breathing_wavelength_m, 10.0f, 120.0f, 1,
+     "Spatial wavelength of the rolling breath swell in breathing mode (m) [10.0 .. 120.0].\n; breathing 模式下行进呼吸光波的空间波长（米）[10.0 .. 120.0]。"},
+    {"breathing_lift_m", &CruiseTransformConfig::breathing_lift_m, 0.0f, 0.50f, 2,
+     "Peak vertical hover lift on inhale in breathing mode (m) [0.00 .. 0.50].\n; breathing 模式吸气波峰时的最大悬浮抬升高度（米）[0.00 .. 0.50]。"},
+    {"heartbeat_spacing_m", &CruiseTransformConfig::heartbeat_spacing_m, 12.0f, 120.0f, 1,
+     "Distance between traveling pulse peaks in heartbeat mode (m) [12.0 .. 120.0].\n; heartbeat 模式下行进心跳波峰的间距（米）[12.0 .. 120.0]。"},
+    {"heartbeat_lateral_m", &CruiseTransformConfig::heartbeat_lateral_m, 0.0f, 1.80f, 2,
+     "Peak lateral ECG deflection across the lane in heartbeat mode (m) [0.00 .. 1.80].\n; heartbeat 模式心电脉冲横向摆幅峰值（米）[0.00 .. 1.80]。"},
+    {"ripple_wavelength_m", &CruiseTransformConfig::ripple_wavelength_m, 6.0f, 80.0f, 1,
+     "Crest wavelength in ripple mode (m) [6.0 .. 80.0].\n; ripple 模式下行进波峰的波长（米）[6.0 .. 80.0]。"},
+    {"ripple_height_m", &CruiseTransformConfig::ripple_height_m, 0.02f, 0.50f, 2,
+     "Crest vertical height in ripple mode (m) [0.02 .. 0.50].\n; ripple 模式下行进波峰的垂直高度（米）[0.02 .. 0.50]。"},
+    {"ripple_spread_m", &CruiseTransformConfig::ripple_spread_m, 0.10f, 2.00f, 2,
+     "Maximum lateral spread of expanding outer wake strands in ripple mode (m) [0.10 .. 2.00].\n; ripple 模式外侧扩散涟漪尾迹的最大横向展宽（米）[0.10 .. 2.00]。"},
+};
 
 const char* format_media_layout(MediaPanelLayout layout) {
     return layout == MediaPanelLayout::landscape ? "landscape" : "portrait";
@@ -306,6 +392,9 @@ void clamp_hud_config(HudConfig& cfg) {
     ct.wing_roll_deg = std::clamp(ct.wing_roll_deg, -60.0f, 60.0f);
     ct.condense_stride = std::clamp(ct.condense_stride, 2, 30);
     ct.condense_lift_m = std::clamp(ct.condense_lift_m, 0.0f, 1.0f);
+    for (const auto& s : cruise_ext_floats) {
+        ct.*s.value = std::clamp(ct.*s.value, s.min_val, s.max_val);
+    }
 }
 
 std::string format_hud_config(const HudConfig& cfg) {
@@ -488,8 +577,8 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "; Enable or disable cruise trace transformation (1 = on, 0 = off).\n"
         << "; 启用或禁用巡航引导线变形（1 = 开，0 = 关）。\n"
         << "enabled = " << (ct.enabled ? 1 : 0) << "\n"
-        << "; One mode or a comma-separated list (split_wing, unzip, condense); multiple modes cycle randomly.\n"
-        << "; 单个变形模式或以逗号分隔的多个模式（split_wing 分翼、unzip 展开、condense 精简）；多模式随机轮换。\n"
+        << "; One mode or a comma-separated list (condense, comet, morse, constellation, double_helix, unzip, runway, maglev, split_wing, origami, breathing, heartbeat, ripple); multiple modes cycle randomly.\n"
+        << "; 单个变形模式或以逗号分隔的多个模式（condense 精简、comet 彗星、morse 摩斯、constellation 星阵、double_helix 双螺旋、unzip 展开、runway 跑道、maglev 磁浮、split_wing 分翼、origami 折翼、breathing 呼吸、heartbeat 心跳、ripple 涟漪）；多模式随机轮换。\n"
         << "mode = " << format_cruise_modes(ct.mode) << "\n"
         << "; Follow the manual sequence instead of shuffled modes (1 = on, 0 = off).\n"
         << "; 按手动顺序轮换而非随机模式（1 = 开，0 = 关）。\n"
@@ -538,6 +627,10 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "; Minimalist luminous hairline thread along the centerline during cruise transform (1 = on, 0 = off).\n"
         << "; 巡航变形期间沿中心线显示简洁的发光细线（1 = 开，0 = 关）。\n"
         << "center_thread = " << (ct.center_thread ? 1 : 0) << "\n";
+    for (const auto& s : cruise_ext_floats) {
+        oss << "; " << s.comment << "\n"
+            << s.key << " = " << std::setprecision(s.precision) << ct.*s.value << "\n";
+    }
     return oss.str();
 }
 
@@ -552,8 +645,10 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
         (1ull << 30) | (1ull << 31) | (1ull << 32) | (1ull << 33) | (1ull << 34) |
         (1ull << 35) | (1ull << 36) | (1ull << 37);
     constexpr std::uint32_t kAllMediaKeysMask = (1u << 15) - 1u;
+    constexpr std::uint32_t kAllCtExtKeysMask = (1u << std::size(cruise_ext_floats)) - 1u;
     std::uint64_t seen_keys = 0;
     std::uint32_t seen_media_keys = 0;
+    std::uint32_t seen_ct_ext_keys = 0;
     std::uint8_t seen_cycle_keys = 0;
 
     bool has_primary = false;
@@ -761,7 +856,16 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
                 if (!parse_bool_strict(val, ct.center_thread))
                     problems << " invalid bool for '" << id << "': '" << val << "';";
             } else {
-                problems << " unknown setting '" << id << "';";
+                bool matched_ext = false;
+                for (std::size_t idx = 0; idx < std::size(cruise_ext_floats); ++idx) {
+                    if (key == cruise_ext_floats[idx].key) {
+                        seen_ct_ext_keys |= 1u << idx;
+                        parse_ct_value(ct.*cruise_ext_floats[idx].value);
+                        matched_ext = true;
+                        break;
+                    }
+                }
+                if (!matched_ext) problems << " unknown setting '" << id << "';";
             }
             continue;
         }
@@ -989,7 +1093,8 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
         cfg.driving_line.anti_fatigue.drift_glow_distance_m = legacy_drift_distance;
     clamp_hud_config(cfg);
     if (has_missing_keys) {
-        *has_missing_keys = (seen_keys != kAllKnownKeysMask) || (seen_media_keys != kAllMediaKeysMask) || seen_cycle_keys != 0x3f;
+        *has_missing_keys = (seen_keys != kAllKnownKeysMask) || (seen_media_keys != kAllMediaKeysMask) ||
+                            (seen_ct_ext_keys != kAllCtExtKeysMask) || seen_cycle_keys != 0x3f;
     }
     if (report) {
         const std::string p = problems.str();

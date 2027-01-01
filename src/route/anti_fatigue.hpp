@@ -1,7 +1,12 @@
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <limits>
+#include <span>
+#include <vector>
 
+#include "route/cruise_pose.hpp"
 #include "route/route.hpp"
 
 namespace satnav {
@@ -28,13 +33,20 @@ public:
     // index is supplied by RibbonSmoother and stays anchored as the cab moves.
     void process(std::vector<Segment>& segments, const AntiFatigueInput& input,
                  const AntiFatigueConfig& config, std::int64_t first_piece_index,
-                 float interval_m);
+                 float interval_m, const AudioPulseContext* audio = nullptr);
 
     bool cruise_active() const { return cruise_active_; }
+    bool is_switching() const { return switch_duration_s_ > 0.0f; }
+    CruiseTransformMode active_mode() const { return render_mode_; }
+    CruiseTransformMode switch_from_mode() const { return switch_from_; }
+    CruiseTransformMode switch_to_mode() const { return switch_to_; }
+    float switch_fraction() const {
+        return switch_duration_s_ > 0.0f ? (switch_elapsed_s_ / switch_duration_s_) : 0.0f;
+    }
 
 private:
     void start_cycle(const CruiseTransformConfig& config);
-    void advance_cycle(float dt, const CruiseTransformConfig& config);
+    void advance_cycle(float dt, const CruiseTransformConfig& config, float visible_horizon_m);
 
     double drift_seconds_ = 0.0;
     double glow_phase_ = 0.0;
@@ -44,6 +56,7 @@ private:
     int drift_side_ = 0;
     bool drift_active_ = false;
 
+    double anim_time_s_ = 0.0;
     double cruise_entry_s_ = 0.0;
     double moderate_steer_s_ = 0.0;
     bool cruise_active_ = false;
@@ -59,9 +72,11 @@ private:
     float hold_remaining_s_ = 0.0f;
     float switch_duration_s_ = 0.0f;
     float switch_elapsed_s_ = 0.0f;
+    float switch_horizon_m_ = 200.0f;
     CruiseTransformMode switch_from_ = CruiseTransformMode::split_wing;
+    CruiseTransformMode switch_to_ = CruiseTransformMode::split_wing;
     CruiseTransformMode render_mode_ = CruiseTransformMode::split_wing;
-    float mode_strength_ = 1.0f;
+    std::vector<Segment> scratch_out_;
 };
 
 } // namespace satnav

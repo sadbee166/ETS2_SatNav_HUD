@@ -27,7 +27,8 @@ struct alignas(16) DrivingLineConstants {
     float audio_glow_intensity;
     float audio_lift_intensity;
     float audio_thread_intensity;
-    float pad[2];
+    float lift_ceiling_m;
+    float pad;
     float wave_spots[satnav::TraceWave::max_active_spots][4];
 };
 
@@ -40,11 +41,15 @@ struct Instance {
     float extra_lift_m;
     float drift_offset_m;
     float intensity;
-    float pad0;
+    float width_scale;
+    float length_scale;
+    float audio_glow_weight;
+    float audio_lift_weight;
+    float audio_width_weight;
     uint band;
     uint shape;
     uint kind;
-    uint pad1;
+    uint flags;
 };
 
 // The game keeps the original b0 (including any D3D11.1 binding range).
@@ -65,7 +70,8 @@ cbuffer DrivingLineParams : register(b1) {
     float audio_glow_intensity;
     float audio_lift_intensity;
     float audio_thread_intensity;
-    float2 pad;
+    float lift_ceiling_m;
+    float pad;
     float4 wave_spots[32];
 };
 StructuredBuffer<Instance> g_instances : register(t0);
@@ -78,6 +84,8 @@ struct PSIn {
     nointerpolation uint kind  : TEXCOORD3;
     nointerpolation float wave_intensity : TEXCOORD4;
     nointerpolation float extra_intensity : TEXCOORD5;
+    nointerpolation float audio_glow_w : TEXCOORD6;
+    nointerpolation uint flags : TEXCOORD7;
 };
 
 float sample_wave(float dist_ahead) {
@@ -114,6 +122,7 @@ PSIn vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.uv = float2(0.0, 0.0);
         o.band = 0u; o.shape = 0u; o.kind = 0u;
         o.wave_intensity = 0.0; o.extra_intensity = 0.0;
+        o.audio_glow_w = 0.0; o.flags = 0u;
         return o;
     }
 
@@ -157,11 +166,32 @@ PSIn vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         lift = road_offset - 0.01;
         half_w = 0.05;
         half_l = seg_len * 0.52;
+    } else if (inst.shape == 5u) {
+        // Luminous stroke / continuous strand / rail / crossbar.
+        float width_pulse = saturate(wave * audio_glow_intensity * inst.audio_width_weight);
+        half_w = lerp(0.55, 0.74, width_pulse) * max(inst.width_scale, 0.02);
+        bool use_seg_len = (inst.flags & 2u) != 0u;
+        half_l = (use_seg_len ? (seg_len * 0.5) : (max(arrow_length_m, 0.45) * 0.5)) * max(inst.length_scale, 0.02);
+        float extra = min(inst.extra_lift_m + 0.12 * wave * audio_lift_intensity * inst.audio_lift_weight,
+                          max(lift_ceiling_m, 0.05));
+        lift = road_offset + max(extra, 0.0);
+    } else if (inst.shape == 6u) {
+        // Constellation luminous point (enlarges radially on bass pulse without moving).
+        float width_pulse = saturate(wave * audio_glow_intensity * inst.audio_width_weight);
+        float radius = 0.55 * max(inst.width_scale, 0.02) * (1.0 + 0.45 * width_pulse);
+        half_w = radius;
+        half_l = radius;
+        float extra = min(inst.extra_lift_m + 0.12 * wave * audio_lift_intensity * inst.audio_lift_weight,
+                          max(lift_ceiling_m, 0.05));
+        lift = road_offset + max(extra, 0.0);
     } else {
-        // Forza arrow / split wing with continuous audio-reactive width & lift.
-        float glow = saturate(wave * audio_glow_intensity);
-        half_w = lerp(0.55, 0.74, glow);
-        lift = road_offset + inst.extra_lift_m + 0.12 * wave * audio_lift_intensity;
+        // Forza arrow / split wing / origami with continuous audio-reactive width & lift.
+        float width_pulse = saturate(wave * audio_glow_intensity * inst.audio_width_weight);
+        half_w = lerp(0.55, 0.74, width_pulse) * max(inst.width_scale, 0.02);
+        half_l = max(arrow_length_m, 0.45) * 0.5 * max(inst.length_scale, 0.02);
+        float extra = min(inst.extra_lift_m + 0.12 * wave * audio_lift_intensity * inst.audio_lift_weight,
+                          max(lift_ceiling_m, 0.05));
+        lift = road_offset + max(extra, 0.0);
     }
     center.y += lift;
 
@@ -200,6 +230,8 @@ PSIn vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.kind = inst.kind;
     o.wave_intensity = wave;
     o.extra_intensity = inst.intensity;
+    o.audio_glow_w = inst.audio_glow_weight;
+    o.flags = inst.flags;
     return o;
 }
 
@@ -239,7 +271,59 @@ float4 eval_pixel(PSIn input) {
         return encode_output(col, a);
     }
 
-    // 3. Forza-style forward chevron SDF (matches tools/make_assets.py)
+    // 3. Band color palette shared across chevrons, strokes, and points.
+    float3 body_rgb, core_rgb, rim_rgb;
+    if (input.band == 0u) {
+        body_rgb = float3(24.0, 196.0, 255.0) / 255.0;
+        core_rgb = float3(195.0, 246.0, 255.0) / 255.0;
+        rim_rgb  = float3(6.0, 42.0, 68.0) / 255.0;
+    } else if (input.band == 1u) {
+        body_rgb = float3(42.0, 232.0, 118.0) / 255.0;
+        core_rgb = float3(204.0, 255.0, 224.0) / 255.0;
+        rim_rgb  = float3(8.0, 56.0, 26.0) / 255.0;
+    } else if (input.band == 2u) {
+        body_rgb = float3(255.0, 198.0, 24.0) / 255.0;
+        core_rgb = float3(255.0, 246.0, 186.0) / 255.0;
+        rim_rgb  = float3(72.0, 48.0, 4.0) / 255.0;
+    } else {
+        body_rgb = float3(255.0, 48.0, 42.0) / 255.0;
+        core_rgb = float3(255.0, 200.0, 196.0) / 255.0;
+        rim_rgb  = float3(74.0, 8.0, 8.0) / 255.0;
+    }
+
+    float glow = saturate(input.wave_intensity * audio_glow_intensity * input.audio_glow_w);
+    float brightness = max(input.extra_intensity, 0.0);
+    float bright_alpha = saturate(brightness);
+    float bright_boost = max(brightness - 1.0, 0.0);
+
+    // 4. Luminous stroke / strand / rail / crossbar
+    if (input.shape == 5u) {
+        float dx = abs(u - 0.5) * 2.0;
+        bool continuous = (input.flags & 2u) != 0u;
+        float end_mask = continuous ? 1.0 : (smoothstep(0.0, 0.14, v) * smoothstep(0.0, 0.14, 1.0 - v));
+        float core = exp(-dx * dx * 4.2);
+        float edge = smoothstep(1.0, 0.55, dx);
+        float alpha = saturate(max(edge * 0.88, glow * core * 0.65) * end_mask * bright_alpha);
+        if (alpha < 0.004) discard;
+        float3 body = lerp(body_rgb, float3(1.0, 1.0, 1.0), saturate(glow * 0.55 + bright_boost * 0.40));
+        float3 col = lerp(body, lerp(core_rgb, float3(1.0, 1.0, 1.0), glow * 0.80), saturate(core * 0.82 + glow * 0.25));
+        return encode_output(col, alpha);
+    }
+
+    // 5. Constellation luminous point
+    if (input.shape == 6u) {
+        float2 p = float2(u - 0.5, v - 0.5) * 2.0;
+        float r2 = dot(p, p);
+        if (r2 > 1.0) discard;
+        float core = exp(-r2 * 5.0);
+        float disc = smoothstep(1.0, 0.45, sqrt(r2));
+        float alpha = saturate(max(disc * 0.90, core * (0.70 + 0.30 * glow)) * bright_alpha);
+        if (alpha < 0.004) discard;
+        float3 col = lerp(body_rgb, float3(1.0, 1.0, 1.0), saturate(core * 0.85 + glow * 0.45 + bright_boost * 0.35));
+        return encode_output(col, alpha);
+    }
+
+    // 6. Forza-style forward chevron SDF (matches tools/make_assets.py)
     if (input.shape == 1u && u > 0.5) discard;
     if (input.shape == 2u && u < 0.5) discard;
 
@@ -264,37 +348,17 @@ float4 eval_pixel(PSIn input) {
     float outer_alpha = saturate(0.5 - (sdf - rim_width) / (2.0 * aa));
     float body_mask = saturate(0.5 - sdf / (2.0 * aa));
 
-    float3 body_rgb, core_rgb, rim_rgb;
-    if (input.band == 0u) {
-        body_rgb = float3(24.0, 196.0, 255.0) / 255.0;
-        core_rgb = float3(195.0, 246.0, 255.0) / 255.0;
-        rim_rgb  = float3(6.0, 42.0, 68.0) / 255.0;
-    } else if (input.band == 1u) {
-        body_rgb = float3(42.0, 232.0, 118.0) / 255.0;
-        core_rgb = float3(204.0, 255.0, 224.0) / 255.0;
-        rim_rgb  = float3(8.0, 56.0, 26.0) / 255.0;
-    } else if (input.band == 2u) {
-        body_rgb = float3(255.0, 198.0, 24.0) / 255.0;
-        core_rgb = float3(255.0, 246.0, 186.0) / 255.0;
-        rim_rgb  = float3(72.0, 48.0, 4.0) / 255.0;
-    } else {
-        body_rgb = float3(255.0, 48.0, 42.0) / 255.0;
-        core_rgb = float3(255.0, 200.0, 196.0) / 255.0;
-        rim_rgb  = float3(74.0, 8.0, 8.0) / 255.0;
-    }
-
     float lead_boost = exp(-pow((spine_t - 0.22) / 0.28, 2.0));
     float center_boost = clamp(1.0 - (dx / wing_half) * 0.45, 0.45, 1.0);
-    float glow = saturate(input.wave_intensity * audio_glow_intensity);
 
-    float3 body = lerp(body_rgb, float3(1.0, 1.0, 1.0), glow * 0.55);
-    float3 core = lerp(core_rgb, float3(1.0, 1.0, 1.0), glow * 0.80);
+    float3 body = lerp(body_rgb, float3(1.0, 1.0, 1.0), saturate(glow * 0.55 + bright_boost * 0.35));
+    float3 core = lerp(core_rgb, float3(1.0, 1.0, 1.0), saturate(glow * 0.80 + bright_boost * 0.45));
     float3 rim  = lerp(rim_rgb, body_rgb, saturate(glow * 1.4));
     float core_mix = clamp(lerp(0.58, 0.85, glow) * lead_boost * center_boost + glow * 0.20, 0.0, 0.94);
 
     float3 chevron_col = lerp(rim, lerp(body, core, core_mix), body_mask);
     float halo = glow * exp(-max(sdf, 0.0) * 18.0) * 0.55;
-    float alpha = saturate(max(outer_alpha * 0.92, halo));
+    float alpha = saturate(max(outer_alpha * 0.92, halo) * bright_alpha);
     if (alpha < 0.004) discard;
     float3 final_col = lerp(body_rgb, chevron_col, saturate(outer_alpha + 0.15));
     return encode_output(final_col, alpha);
@@ -392,6 +456,7 @@ DrivingLineFrame build_gpu_driving_line_frame(std::span<const satnav::Segment> s
     frame.arrow_length_m = config.arrow_length_m;
     frame.road_offset_m = config.road_offset_m;
     frame.world_luminance = config.world_luminance;
+    frame.lift_ceiling_m = config.anti_fatigue.cruise_transform.lift_ceiling_m;
     frame.audio_reactive = config.audio_reactive;
     frame.audio_pulse_length_m = config.audio_pulse_length_m;
     frame.audio_falloff_distance_m = config.audio_falloff_distance_m;
@@ -432,15 +497,25 @@ DrivingLineFrame build_gpu_driving_line_frame(std::span<const satnav::Segment> s
         if (s.shape == satnav::SegmentShape::drift_glow) {
             continue;
         }
+        if (s.brightness <= 0.004f) {
+            continue;
+        }
         GpuDrivingLineInstance arrow{};
         arrow.start[0] = s.start.x; arrow.start[1] = s.start.y; arrow.start[2] = s.start.z;
         arrow.end[0] = s.end.x; arrow.end[1] = s.end.y; arrow.end[2] = s.end.z;
         arrow.center_distance_m = s.center_distance_m;
         arrow.roll_rad = s.roll_rad;
         arrow.extra_lift_m = s.extra_lift_m;
+        arrow.intensity = s.brightness;
+        arrow.width_scale = s.width_scale;
+        arrow.length_scale = s.length_scale;
+        arrow.audio_glow_weight = s.audio_glow_weight;
+        arrow.audio_lift_weight = s.audio_lift_weight;
+        arrow.audio_width_weight = s.audio_width_weight;
         arrow.band = static_cast<std::uint32_t>(s.band);
         arrow.shape = static_cast<std::uint32_t>(s.shape);
         arrow.kind = 0u;
+        arrow.flags = (s.hinge_inner ? 1u : 0u) | (s.use_segment_length ? 2u : 0u);
         frame.instances.push_back(arrow);
     }
     return frame;
@@ -589,6 +664,7 @@ bool Dx11DrivingLineRenderer::render_world(const DrivingLineFrame& frame,
     c.audio_glow_intensity = frame.audio_glow_intensity;
     c.audio_lift_intensity = frame.audio_lift_intensity;
     c.audio_thread_intensity = frame.audio_thread_intensity;
+    c.lift_ceiling_m = frame.lift_ceiling_m;
     for (std::uint32_t i = 0; i < c.wave_spot_count; ++i) {
         c.wave_spots[i][0] = frame.wave_spots[i].distance_m;
         c.wave_spots[i][1] = frame.wave_spots[i].strength;

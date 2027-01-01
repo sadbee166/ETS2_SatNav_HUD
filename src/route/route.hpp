@@ -43,14 +43,36 @@ private:
     std::size_t lane_count_ = 0;
 };
 
-enum class CruiseTransformMode : std::uint8_t {
-    split_wing = 1,
-    unzip = 2,
-    condense = 4,
+enum class CruiseTransformMode : std::uint16_t {
+    split_wing = 1u << 0,
+    unzip = 1u << 1,
+    condense = 1u << 2,
+    comet = 1u << 3,
+    morse = 1u << 4,
+    constellation = 1u << 5,
+    double_helix = 1u << 6,
+    runway = 1u << 7,
+    maglev = 1u << 8,
+    origami = 1u << 9,
+    breathing = 1u << 10,
+    heartbeat = 1u << 11,
+    ripple = 1u << 12,
 };
 
 inline constexpr std::array cruise_transform_modes{
-    CruiseTransformMode::split_wing, CruiseTransformMode::unzip, CruiseTransformMode::condense,
+    CruiseTransformMode::condense,
+    CruiseTransformMode::comet,
+    CruiseTransformMode::morse,
+    CruiseTransformMode::constellation,
+    CruiseTransformMode::double_helix,
+    CruiseTransformMode::unzip,
+    CruiseTransformMode::runway,
+    CruiseTransformMode::maglev,
+    CruiseTransformMode::split_wing,
+    CruiseTransformMode::origami,
+    CruiseTransformMode::breathing,
+    CruiseTransformMode::heartbeat,
+    CruiseTransformMode::ripple,
 };
 
 constexpr CruiseTransformMode operator|(CruiseTransformMode a, CruiseTransformMode b) {
@@ -61,17 +83,38 @@ constexpr bool has_cruise_mode(CruiseTransformMode modes, CruiseTransformMode mo
     return (static_cast<unsigned>(modes) & static_cast<unsigned>(mode)) != 0;
 }
 
+inline constexpr CruiseTransformMode kAllCruiseTransformModes =
+    CruiseTransformMode::condense | CruiseTransformMode::comet | CruiseTransformMode::morse |
+    CruiseTransformMode::constellation | CruiseTransformMode::double_helix | CruiseTransformMode::unzip |
+    CruiseTransformMode::runway | CruiseTransformMode::maglev | CruiseTransformMode::split_wing |
+    CruiseTransformMode::origami | CruiseTransformMode::breathing | CruiseTransformMode::heartbeat |
+    CruiseTransformMode::ripple;
+
 struct CruiseTransformConfig {
     bool enabled = true;
     CruiseTransformMode mode = CruiseTransformMode::split_wing;
     bool sequence_override = false;
     std::vector<CruiseTransformMode> sequence{
-        CruiseTransformMode::condense, CruiseTransformMode::split_wing, CruiseTransformMode::unzip,
+        CruiseTransformMode::condense,
+        CruiseTransformMode::comet,
+        CruiseTransformMode::morse,
+        CruiseTransformMode::constellation,
+        CruiseTransformMode::double_helix,
+        CruiseTransformMode::unzip,
+        CruiseTransformMode::runway,
+        CruiseTransformMode::maglev,
+        CruiseTransformMode::split_wing,
+        CruiseTransformMode::origami,
+        CruiseTransformMode::breathing,
+        CruiseTransformMode::heartbeat,
+        CruiseTransformMode::ripple,
     };
     float hold_min_s = 8.0f;
     float hold_max_s = 20.0f;
     float switch_min_s = 1.5f;
     float switch_max_s = 3.0f;
+    float switch_sweep_fraction = 0.35f;
+    float lift_ceiling_m = 0.36f;
     float cruise_speed_mps = 16.7f;
     float enter_delay_s = 2.0f;
     float steering_threshold = 0.20f;
@@ -83,6 +126,31 @@ struct CruiseTransformConfig {
     int condense_stride = 6;
     float condense_lift_m = 0.08f;
     bool center_thread = true;
+    float comet_spacing_m = 32.0f;
+    float comet_tail_m = 8.0f;
+    float comet_speed_mps = 12.0f;
+    float morse_unit_m = 2.0f;
+    float constellation_spacing_m = 4.0f;
+    float constellation_spread_m = 0.45f;
+    float helix_wavelength_m = 72.0f;
+    float helix_radius_m = 0.75f;
+    float helix_height_m = 0.12f;
+    float helix_period_s = 12.0f;
+    float runway_spacing_m = 6.0f;
+    float maglev_crossbar_m = 8.0f;
+    float origami_max_deg = 78.0f;
+    float origami_period_s = 4.5f;
+    float origami_wavelength_m = 36.0f;
+    float origami_lift_m = 0.22f;
+    float breathing_amplitude = 0.38f;
+    float breathing_period_s = 4.8f;
+    float breathing_wavelength_m = 36.0f;
+    float breathing_lift_m = 0.14f;
+    float heartbeat_spacing_m = 28.0f;
+    float heartbeat_lateral_m = 0.95f;
+    float ripple_wavelength_m = 20.0f;
+    float ripple_height_m = 0.22f;
+    float ripple_spread_m = 1.15f;
 };
 
 // Reconstruct the forward, ordered portion of the SatNav route in world meters.
@@ -164,6 +232,8 @@ enum class SegmentShape {
     right_wing,
     center_thread,
     drift_glow,
+    stroke,
+    point,
 };
 
 struct Segment {
@@ -177,6 +247,14 @@ struct Segment {
     float roll_rad = 0.0f;
     SegmentShape shape = SegmentShape::full;
     float center_thread_intensity = 0.0f;
+    float width_scale = 1.0f;
+    float length_scale = 1.0f;
+    float brightness = 1.0f;
+    float audio_glow_weight = 1.0f;
+    float audio_lift_weight = 1.0f;
+    float audio_width_weight = 1.0f;
+    bool use_segment_length = false;
+    bool hinge_inner = false;
 };
 
 // Spatially smooths raw map polylines, damps frame-to-frame placement jitter,

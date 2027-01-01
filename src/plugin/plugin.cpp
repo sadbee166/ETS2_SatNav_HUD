@@ -441,8 +441,19 @@ void update_trace() {
     fatigue_input.blinker_right = blinker_right;
     fatigue_input.braking = brake > 0.05f;
 #endif
+    satnav::AudioPulseContext audio_ctx{};
+    const satnav::AudioPulseContext* audio_ptr = nullptr;
+    if (line.audio_reactive && line.audio_intensity > 0.0f) {
+        audio_ctx.wave = &trace_wave;
+        audio_ctx.pulse_length_m = line.audio_pulse_length_m;
+        audio_ctx.falloff_distance_m = line.audio_falloff_distance_m;
+        audio_ctx.intensity = line.audio_intensity;
+        audio_ctx.glow_intensity = line.audio_glow_intensity;
+        audio_ctx.lift_intensity = line.audio_lift_intensity;
+        audio_ptr = &audio_ctx;
+    }
     anti_fatigue.process(segments, fatigue_input, line.anti_fatigue,
-                         ribbon_smoother.first_piece_index(), line.arrow_interval_m);
+                         ribbon_smoother.first_piece_index(), line.arrow_interval_m, audio_ptr);
 #ifdef SATNAV_ENABLE_HUD
     if (gpu_line_selected()) {
         windscreen_hud.set_driving_line(hud::build_gpu_driving_line_frame(segments, trace_wave, line));
@@ -490,11 +501,29 @@ void update_trace() {
             }
         }
         if (segment.shape == satnav::SegmentShape::drift_glow) continue;
-        const float lift = road_offset + segment.extra_lift_m + 0.12f * wave.intensity * line.audio_lift_intensity;
+        if (segment.brightness <= 0.004f) continue;
+        const float lift_ceiling = std::max(0.05f, line.anti_fatigue.cruise_transform.lift_ceiling_m);
+        const float extra_lift = std::min(
+            segment.extra_lift_m + 0.12f * wave.intensity * line.audio_lift_intensity * segment.audio_lift_weight,
+            lift_ceiling);
+        const float lift = road_offset + std::max(0.0f, extra_lift);
+        const float glow_val = wave.intensity * line.audio_glow_intensity * segment.audio_glow_weight;
+        const int glow_tier = glow_val >= 0.60f ? 2 : glow_val >= 0.22f ? 1 : 0;
+        if (segment.shape == satnav::SegmentShape::stroke || segment.shape == satnav::SegmentShape::point) {
+            const float level_f = std::clamp(segment.brightness * (0.67f + 0.33f * std::min(glow_val, 1.0f)), 0.0f, 1.0f);
+            const int thread_level = static_cast<int>(std::lround(level_f * rto::world::center_thread_levels));
+            if (thread_level > 0) {
+                pieces.push_back({rto::world::piece_transform(a.x, a.y + lift, a.z,
+                                                             b.x, b.y + lift, b.z,
+                                                             segment.roll_rad),
+                                  to_world_band(segment.band), 0, 0, rto::world::PieceShape::full, thread_level});
+            }
+            continue;
+        }
         pieces.push_back({rto::world::piece_transform(a.x, a.y + lift, a.z,
                                                      b.x, b.y + lift, b.z,
                                                      segment.roll_rad),
-                          to_world_band(segment.band), wave.glow_tier, 0,
+                          to_world_band(segment.band), glow_tier, 0,
                           to_world_shape(segment.shape)});
     }
     rto::world::publish(std::move(pieces), static_cast<std::size_t>(std::round(line.arrow_length_m / 0.45f)) - 1);

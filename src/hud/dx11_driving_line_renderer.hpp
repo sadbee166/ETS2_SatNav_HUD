@@ -15,7 +15,7 @@
 
 namespace hud {
 
-// Compact GPU-ready instance for a single driving-line arrow, center thread, or drift glow.
+// Compact GPU-ready instance for a single driving-line arrow, stroke, point, center thread, or drift glow.
 struct alignas(16) GpuDrivingLineInstance {
     float start[3]{};
     float center_distance_m = 0.0f;
@@ -23,14 +23,18 @@ struct alignas(16) GpuDrivingLineInstance {
     float roll_rad = 0.0f;
     float extra_lift_m = 0.0f;
     float drift_offset_m = 0.0f;
-    float intensity = 0.0f; // drift_glow_intensity (kind=1) or center_thread_intensity (shape=3)
-    float pad0 = 0.0f;
+    float intensity = 1.0f; // drift_glow_intensity (kind=1), center_thread_intensity (shape=3), or brightness
+    float width_scale = 1.0f;
+    float length_scale = 1.0f;
+    float audio_glow_weight = 1.0f;
+    float audio_lift_weight = 1.0f;
+    float audio_width_weight = 1.0f;
     std::uint32_t band = 0;  // 0=blue, 1=green, 2=yellow, 3=red
-    std::uint32_t shape = 0; // 0=full, 1=left_wing, 2=right_wing, 3=center_thread
-    std::uint32_t kind = 0;  // 0=arrow/thread, 1=drift_glow
-    std::uint32_t pad1 = 0;
+    std::uint32_t shape = 0; // 0=full, 1=left_wing, 2=right_wing, 3=center_thread, 5=stroke, 6=point
+    std::uint32_t kind = 0;  // 0=guide/thread, 1=drift_glow
+    std::uint32_t flags = 0; // bit 0=hinge_inner, bit 1=use_segment_length
 };
-static_assert(sizeof(GpuDrivingLineInstance) == 64);
+static_assert(sizeof(GpuDrivingLineInstance) == 80);
 
 struct DrivingLineFrame {
     std::vector<GpuDrivingLineInstance> instances;
@@ -39,6 +43,7 @@ struct DrivingLineFrame {
     float arrow_length_m = 0.90f;
     float road_offset_m = 0.12f;
     float world_luminance = 0.01f;
+    float lift_ceiling_m = 0.36f;
     bool audio_reactive = false;
     float audio_pulse_length_m = 6.0f;
     float audio_falloff_distance_m = 250.0f;
