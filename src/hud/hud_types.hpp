@@ -142,6 +142,7 @@ struct HudVisibility {
     bool show_flight_path_marker = true;
     bool show_boresight = true;
     bool show_combiner_brackets = true;
+    bool level_horizon = true;
 };
 
 struct RgbColor {

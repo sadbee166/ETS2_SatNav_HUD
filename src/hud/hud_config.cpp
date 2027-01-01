@@ -429,6 +429,9 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "show_flight_path_marker = " << (clamped.visibility.show_flight_path_marker ? 1 : 0) << "\n"
         << "show_boresight = " << (clamped.visibility.show_boresight ? 1 : 0) << "\n"
         << "show_combiner_brackets = " << (clamped.visibility.show_combiner_brackets ? 1 : 0) << "\n"
+        << "; Keep center horizon line level at 0 pitch and 0 roll (1 = fixed level, 0 = roll/pitch with pitch ladder)\n"
+        << "; 保持中心地平线水平且居中，不随俯仰/横滚移动（1 = 固定水平，0 = 随俯仰梯一起俯仰和横滚）\n"
+        << "level_horizon = " << (clamped.visibility.level_horizon ? 1 : 0) << "\n"
         << "; Uniform size multiplier applied to 0.44m x 0.2475m [0.25 .. 3.0]\n"
         << "; 基准尺寸为 0.44 米 × 0.2475 米的等比缩放倍率 [0.25 .. 3.0]\n"
         << "scale = " << std::setprecision(2) << clamped.scale << "\n"
@@ -657,6 +660,7 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     std::uint32_t seen_ct_ext_keys = 0;
     std::uint8_t seen_cycle_keys = 0;
     bool seen_cruise_pattern_audio = false;
+    bool seen_level_horizon = false;
 
     bool has_primary = false;
     bool has_primary_dim = false;
@@ -1015,6 +1019,10 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
             seen_keys |= 1u << 25;
             if (!parse_bool_strict(val, cfg.visibility.show_combiner_brackets))
                 problems << " invalid bool for '" << id << "': '" << val << "';";
+        } else if (id == "hud.level_horizon") {
+            seen_level_horizon = true;
+            if (!parse_bool_strict(val, cfg.visibility.level_horizon))
+                problems << " invalid bool for '" << id << "': '" << val << "';";
         } else if (id == "hud.scale") {
             seen_keys |= (1u << 1);
             float f = cfg.scale;
@@ -1111,7 +1119,7 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     if (has_missing_keys) {
         *has_missing_keys = (seen_keys != kAllKnownKeysMask) || (seen_media_keys != kAllMediaKeysMask) ||
                             (seen_ct_ext_keys != kAllCtExtKeysMask) || seen_cycle_keys != 0x3f ||
-                            !seen_cruise_pattern_audio;
+                            !seen_cruise_pattern_audio || !seen_level_horizon;
     }
     if (report) {
         const std::string p = problems.str();

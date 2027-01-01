@@ -367,6 +367,78 @@ int main(int argc, char** argv) try {
         if (hidden_pixels == sdr_pixels) throw std::runtime_error(std::string("Visibility switch has no effect: ") + key);
     }
 
+    // Verify level_horizon keeps the center horizon line horizontal at cy while pitch/roll still move other elements.
+    {
+        hud::TelemetrySnapshot pitched{};
+        pitched.electric_enabled = true;
+        pitched.engine_enabled = true;
+        pitched.speed_mps = 24.0f;
+        pitched.displayed_gear = 10;
+        pitched.heading_deg = 45.0f;
+        pitched.pitch_rad = 10.0f * std::numbers::pi_v<float> / 180.0f;
+        pitched.roll_rad = 0.25f;
+        auto pitched_level = hud::build_hud_state(pitched, 0.5);
+        pitched_level.visibility = hud::parse_hud_config(
+            "[hud]\nshow_roll = 0\nshow_heading = 0\nshow_map = 0\n"
+            "show_flight_path_marker = 0\nshow_boresight = 0\nshow_combiner_brackets = 0\n"
+            "show_pitch = 1\nlevel_horizon = 1\n").visibility;
+
+        // Isolate just the horizon line vs pitch rungs by toggling level_horizon under pitch + roll.
+        auto pitched_tilted = pitched_level;
+        pitched_tilted.visibility.level_horizon = false;
+
+        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
+        check(renderer.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, pitched_level, quad, 0.96f),
+              "Render HUD with level_horizon = 1 under pitch and roll");
+        UINT pitch_a = 0;
+        const auto pixels_level = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch_a);
+
+        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
+        check(renderer.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, pitched_tilted, quad, 0.96f),
+              "Render HUD with level_horizon = 0 under pitch and roll");
+        UINT pitch_b = 0;
+        const auto pixels_tilted = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch_b);
+        check(pixels_level != pixels_tilted, "level_horizon changes horizon rendering under pitch and roll");
+
+        // Compare against a flat-attitude level horizon: center row (cy=355 -> y~177 in 320x180 fullscreen quad)
+        // must remain illuminated at x~140..145 on the left wing of the center horizon line.
+        hud::TelemetrySnapshot flat = pitched;
+        flat.pitch_rad = 0.0f;
+        flat.roll_rad = 0.0f;
+        auto flat_only_horizon = hud::build_hud_state(flat, 0.5);
+        flat_only_horizon.visibility = pitched_level.visibility;
+        flat_only_horizon.attitude.pitch_rungs.clear();
+        context->ClearRenderTargetView(sdr_rtv.Get(), clear_zero);
+        check(renderer.render_to_rtv(sdr_rtv.Get(), kWidth, kHeight, flat_only_horizon, quad, 0.96f),
+              "Render flat horizon baseline");
+        UINT pitch_c = 0;
+        const auto pixels_horizon_only = readback_texture(device.Get(), context.Get(), sdr_tex.Get(), &pitch_c);
+
+        // Every lit pixel of the flat center horizon line must also be lit when pitched/rolled with level_horizon=1,
+        // and pitched_level must have additional lit pixels from the rolling/pitching ladder rungs.
+        std::size_t flat_lit = 0;
+        std::size_t flat_matched = 0;
+        std::size_t extra_rung_lit = 0;
+        for (UINT y = 0; y < kHeight; ++y) {
+            const auto* row_flat = pixels_horizon_only.data() + y * pitch_c;
+            const auto* row_lvl  = pixels_level.data() + y * pitch_a;
+            for (UINT x = 0; x < kWidth; ++x) {
+                const bool lit_flat = row_flat[x * 4 + 1] > 40;
+                const bool lit_lvl  = row_lvl[x * 4 + 1] > 40;
+                if (lit_flat) {
+                    ++flat_lit;
+                    if (lit_lvl) ++flat_matched;
+                } else if (lit_lvl) {
+                    ++extra_rung_lit;
+                }
+            }
+        }
+        check(flat_lit > 20 && flat_matched == flat_lit,
+              "Center horizon line stays level at center under non-zero pitch and roll");
+        check(extra_rung_lit > 20,
+              "Pitch ladder rungs still roll and pitch around the level horizon line");
+    }
+
     // 2. Dual-RTV HDR10 + RGBA16F UI coverage path in a single draw call
     auto hdr_tex = create_rt_texture(device.Get(), kWidth, kHeight, DXGI_FORMAT_R10G10B10A2_UNORM);
     auto cov_tex = create_rt_texture(device.Get(), kWidth, kHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);

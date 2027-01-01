@@ -447,7 +447,8 @@ void test_hud_config_parse_and_roundtrip() {
     CHECK(near(def_mount.opacity, 0.92f));
 
     const char* visibility_keys[] = {"show_roll", "show_pitch", "show_heading",
-        "show_flight_path_marker", "show_boresight", "show_combiner_brackets", "show_map"};
+        "show_flight_path_marker", "show_boresight", "show_combiner_brackets", "show_map",
+        "level_horizon"};
     for (const char* key : visibility_keys) {
         CHECK(hud::format_hud_config(def).find(std::string(key) + " = 1") != std::string::npos);
         std::string visibility_report;

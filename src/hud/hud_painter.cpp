@@ -180,11 +180,18 @@ void paint_center_combiner(ImDrawList* draw, const HudFrameState& s, const HudFo
         };
 
         // Horizon line (0 deg pitch)
-        const float horiz_y = (s.attitude.pitch_deg / 20.0f) * half_h;
-        draw_line_shadow(draw, pal, rot_pt(-210.0f, horiz_y), rot_pt(-46.0f, horiz_y), pri, 2.2f);
-        draw_line_shadow(draw, pal, rot_pt(46.0f, horiz_y), rot_pt(210.0f, horiz_y), pri, 2.2f);
-        draw_line_shadow(draw, pal, rot_pt(-210.0f, horiz_y), rot_pt(-210.0f, horiz_y + 8.0f), pri, 2.0f);
-        draw_line_shadow(draw, pal, rot_pt(210.0f, horiz_y), rot_pt(210.0f, horiz_y + 8.0f), pri, 2.0f);
+        if (s.visibility.level_horizon) {
+            draw_line_shadow(draw, pal, {cx - 210.0f, cy}, {cx - 46.0f, cy}, pri, 2.2f);
+            draw_line_shadow(draw, pal, {cx + 46.0f, cy}, {cx + 210.0f, cy}, pri, 2.2f);
+            draw_line_shadow(draw, pal, {cx - 210.0f, cy}, {cx - 210.0f, cy + 8.0f}, pri, 2.0f);
+            draw_line_shadow(draw, pal, {cx + 210.0f, cy}, {cx + 210.0f, cy + 8.0f}, pri, 2.0f);
+        } else {
+            const float horiz_y = (s.attitude.pitch_deg / 20.0f) * half_h;
+            draw_line_shadow(draw, pal, rot_pt(-210.0f, horiz_y), rot_pt(-46.0f, horiz_y), pri, 2.2f);
+            draw_line_shadow(draw, pal, rot_pt(46.0f, horiz_y), rot_pt(210.0f, horiz_y), pri, 2.2f);
+            draw_line_shadow(draw, pal, rot_pt(-210.0f, horiz_y), rot_pt(-210.0f, horiz_y + 8.0f), pri, 2.0f);
+            draw_line_shadow(draw, pal, rot_pt(210.0f, horiz_y), rot_pt(210.0f, horiz_y + 8.0f), pri, 2.0f);
+        }
 
         // Pitch ladder rungs
         for (const auto& rung : s.attitude.pitch_rungs) {
