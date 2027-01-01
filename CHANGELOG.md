@@ -1,14 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.4
 
+- Add ten configurable cruise driving-line transformations, including audio-reactive effects, and smooth spatial transitions between modes.
+- Add a standalone driving-line preview tool for inspecting cruise transformations and their transitions.
 - Add an optional fixed cruise transformation sequence with randomized hold and transition durations.
 - Cycle through multiple enabled cruise transformations in shuffled order with random hold times and quintic-eased transitions of random duration.
 - Add a configurable Windows media playback panel with album art and an audio spectrum visualizer.
 - Keep lane-drift alerts visible alongside cruise driving-line transformations.
 - Install the supplied configuration alongside the game executable while preserving existing settings.
-
-## 0.4
 
 - Port cab capture, minimap, and 3D driving line rendering to DirectX 11 GPU pipelines.
 - Add a heading-up windscreen minimap drawn from cached roads, junctions, and the active SatNav trace, with 50 m and 100 m range rings (`show_map`).
