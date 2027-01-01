@@ -252,7 +252,8 @@ PSIn vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         float pattern_scale = max(audio_cruise_pattern_intensity, 0.0);
         float width_pulse = saturate(wave * audio_glow_intensity * inst.audio_width_weight * pattern_scale);
         float audio_vol = saturate(wave * max(audio_3d_intensity, 0.0) * max(inst.audio_lift_weight, 0.35) * pattern_scale);
-        float half_w = 0.55 * max(inst.width_scale, 0.02) * (1.0 + 0.95 * width_pulse + 0.30 * audio_vol);
+        float half_w = 0.55 * max(inst.width_scale, 0.0) * (1.0 + 0.95 * width_pulse + 0.30 * audio_vol);
+        if (half_w < 1e-4) return degenerate_vertex();
 
         // Exact road-plane endpoints & near-tapered 3D elevated endpoints.
         float3 start_road = inst.start - float3(0.0, inst.start_lift_m, 0.0);
@@ -298,7 +299,7 @@ PSIn vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
                 float3 side = cross(view_dir, dir3d);
                 float side_len = length(side);
                 side = side_len > 1e-4 ? (side / side_len) : r3d;
-                float radius = max(half_w * 0.72, 0.015);
+                float radius = half_w * 0.72;
                 // Slight overlap (2cm) prevents tiny miter notches on sharp vertical spikes.
                 float3 a_pt = p0 - dir3d * (use_seg_len ? 0.025 : 0.0);
                 float3 b_pt = p1 + dir3d * (use_seg_len ? 0.025 : 0.0);
@@ -333,8 +334,8 @@ PSIn vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
             }
         } else {
             // 3D Extruded Prism Monolith / Maglev Rail Beam (q=0 top, q=1 left, q=2 right, q=3 cap, q=4 reflection).
-            float bar_h = max(inst.thickness_m, 0.03) * taper_c * (1.0 + 0.75 * audio_vol);
-            bar_h = min(bar_h, max(max_lift - min(lift0, lift1), 0.04));
+            float bar_h = max(inst.thickness_m, 0.0) * taper_c * (1.0 + 0.75 * audio_vol);
+            bar_h = min(bar_h, max(max_lift - min(lift0, lift1), 0.0));
             if (q == 0u) {
                 float3 fc = 0.5 * (p0 + p1) + u3d * bar_h - sector_origin.xyz;
                 if (dot(u3d, cam_pos - fc) <= 0.0) return degenerate_vertex();
@@ -344,6 +345,7 @@ PSIn vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
                 altitude_m = lerp(lift1, lift0, uv.y) + bar_h;
                 subkind = 4u;
             } else if (q == 1u || q == 2u) {
+                if (bar_h < 1e-4) return degenerate_vertex();
                 float side_sign = (q == 1u) ? -1.0 : 1.0;
                 float3 wall_n = r3d * side_sign;
                 float3 fc = 0.5 * (p0 + p1) + r3d * (side_sign * half_w) + u3d * (0.5 * bar_h) - sector_origin.xyz;
@@ -357,7 +359,7 @@ PSIn vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
                 subkind = 5u;
             } else if (q == 3u) {
                 // Skip internal end caps on continuous beams to prevent transverse seams.
-                if (use_seg_len) return degenerate_vertex();
+                if (use_seg_len || bar_h < 1e-4) return degenerate_vertex();
                 float3 mid_local = 0.5 * (p0 + p1) - sector_origin.xyz;
                 float end_sign = dot(dir3d, cam_pos - mid_local) >= 0.0 ? 1.0 : -1.0;
                 float3 end_pt = end_sign > 0.0 ? p1 : p0;
@@ -389,7 +391,8 @@ PSIn vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         float pattern_scale = max(audio_cruise_pattern_intensity, 0.0);
         float width_pulse = saturate(wave * audio_glow_intensity * inst.audio_width_weight * pattern_scale);
         float audio_vol = saturate(wave * max(audio_3d_intensity, 0.0) * max(inst.audio_lift_weight, 0.35) * pattern_scale);
-        float radius = 0.42 * max(inst.width_scale, 0.02) * (1.0 + 0.85 * width_pulse + 0.40 * audio_vol);
+        float radius = 0.42 * max(inst.width_scale, 0.0) * (1.0 + 0.85 * width_pulse + 0.40 * audio_vol);
+        if (radius < 1e-4) return degenerate_vertex();
         float extra = min((inst.extra_lift_m + 0.14 * wave * audio_lift_intensity * inst.audio_lift_weight * pattern_scale) * taper_c,
                           max_lift);
         float lift = max(extra, 0.0);
@@ -412,19 +415,22 @@ PSIn vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         } else if (q == 1u) {
             // Vertical holographic light tether anchoring orb to road surface.
             bool tether = (inst.flags & 8u) != 0u;
-            if (!tether || lift < 0.05) return degenerate_vertex();
+            if (!tether) return degenerate_vertex();
             float3 top_pt = center_w - float3(0.0, radius * 0.45, 0.0);
             float3 bot_pt = base_road + float3(0.0, road_offset_m, 0.0);
-            if (top_pt.y <= bot_pt.y + 0.02) return degenerate_vertex();
+            float span = top_pt.y - bot_pt.y;
+            if (span <= 0.01) return degenerate_vertex();
             float3 mid_local = 0.5 * (top_pt + bot_pt) - sector_origin.xyz;
             float3 view_dir = normalize(cam_pos - mid_local);
             float3 side = cross(view_dir, world_up);
             float slen = length(side);
             side = slen > 1e-4 ? (side / slen) : float3(1.0, 0.0, 0.0);
+            float tether_hw = min(radius * 0.14, 0.018);
             float3 spine = lerp(top_pt, bot_pt, uv.y);
-            world_pos = spine + side * ((uv.x * 2.0 - 1.0) * 0.018) - sector_origin.xyz;
+            world_pos = spine + side * ((uv.x * 2.0 - 1.0) * tether_hw) - sector_origin.xyz;
             normal_ws = view_dir;
             altitude_m = lerp(lift, 0.0, uv.y);
+            refl_fade = smoothstep(0.01, 0.12, span);
             subkind = 7u;
         } else {
             // Ground-plane reflection pool directly underneath orb.
@@ -465,12 +471,13 @@ PSIn vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
             up = un;
         }
 
-        float base_h = max(inst.thickness_m, 0.15) * taper_c * (1.0 + 0.55 * audio_vol);
+        float base_h = max(inst.thickness_m, 0.0) * taper_c * (1.0 + 0.55 * audio_vol);
         float pylon_h = min(base_h, max_lift);
-        float hw_base = 0.55 * max(inst.width_scale, 0.04) * (1.0 + 0.45 * width_pulse);
+        float hw_base = 0.55 * max(inst.width_scale, 0.0) * (1.0 + 0.45 * width_pulse);
         float hw_tip = hw_base * 0.42;
-        float hl_base = max(arrow_length_m, 0.45) * 0.5 * max(inst.length_scale, 0.10);
+        float hl_base = max(arrow_length_m, 0.45) * 0.5 * max(inst.length_scale, 0.0);
         float hl_tip = hl_base * 0.48;
+        if (pylon_h < 1e-4 || hw_base < 1e-4 || hl_base < 1e-4) return degenerate_vertex();
         float lift = min(max(inst.extra_lift_m * taper_c, 0.0), max_lift);
         float3 base_road = 0.5 * (inst.start + inst.end);
         float3 base_c = base_road + float3(0.0, road_offset_m + lift, 0.0);
@@ -532,13 +539,15 @@ PSIn vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 
         float width_pulse = saturate(wave * audio_glow_intensity * inst.audio_width_weight);
         float audio_vol = saturate(wave * max(audio_3d_intensity, 0.0) * max(inst.audio_lift_weight, 0.25));
-        float half_w = lerp(0.55, 0.74, width_pulse) * max(inst.width_scale, 0.02);
-        float half_l = max(arrow_length_m, 0.45) * 0.5 * max(inst.length_scale, 0.02);
+        float half_w = lerp(0.55, 0.74, width_pulse) * max(inst.width_scale, 0.0);
+        float half_l = max(arrow_length_m, 0.45) * 0.5 * max(inst.length_scale, 0.0);
+        if (half_w < 1e-4 || half_l < 1e-4) return degenerate_vertex();
         float extra = min((inst.extra_lift_m + 0.14 * wave * audio_lift_intensity * inst.audio_lift_weight) * taper_c,
                           max_lift);
         float lift = max(extra, 0.0);
 
-        float base_thick = max(inst.thickness_m, 0.055 * max(normal_arrow_3d, 0.0));
+        float scale_3d = saturate(min(inst.width_scale, inst.length_scale));
+        float base_thick = max(inst.thickness_m, 0.055 * max(normal_arrow_3d, 0.0) * scale_3d);
         float eff_thick = base_thick * taper_c * (1.0 + 0.85 * audio_vol);
 
         // Apply roll around forward axis, then pitch around local right axis.
@@ -810,7 +819,7 @@ float4 eval_pixel(PSIn input) {
         float dx = abs(u - 0.5) * 2.0;
         float core = exp(-dx * dx * 5.0);
         float v_fade = smoothstep(0.0, 0.12, v) * lerp(0.55, 0.18, v);
-        float alpha = saturate(core * v_fade * bright_alpha * (0.65 + 0.35 * pattern_glow));
+        float alpha = saturate(core * v_fade * input.refl_fade * bright_alpha * (0.65 + 0.35 * pattern_glow));
         if (alpha < 0.004) discard;
         float3 col = lerp(body_rgb, core_rgb, core * 0.75);
         return encode_output_boost(col, alpha, 0.75 + 0.65 * pattern_glow);

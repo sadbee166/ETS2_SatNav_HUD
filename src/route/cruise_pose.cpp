@@ -142,17 +142,40 @@ void ensure_endpoints(PosePiece& p) {
     }
 }
 
+void scale_piece_geometry(PosePiece& p, float scale) {
+    p.width_scale *= scale;
+    p.thickness_m *= scale;
+    if (p.crossbar) {
+        p.lateral_m *= scale;
+    } else if (p.tilted_rung) {
+        const float mid_lat = 0.5f * (p.start_lateral_m + p.end_lateral_m);
+        const float mid_lift = 0.5f * (p.start_lift_m + p.end_lift_m);
+        p.start_lateral_m = lerp_f(mid_lat, p.start_lateral_m, scale);
+        p.end_lateral_m = lerp_f(mid_lat, p.end_lateral_m, scale);
+        p.start_lift_m = lerp_f(mid_lift, p.start_lift_m, scale);
+        p.end_lift_m = lerp_f(mid_lift, p.end_lift_m, scale);
+    } else if (!p.use_endpoints) {
+        p.length_scale *= scale;
+    }
+}
+
+float piece_center_lateral(const PosePiece& p) {
+    if (p.crossbar) return 0.0f;
+    if (p.use_endpoints || p.tilted_rung) return 0.5f * (p.start_lateral_m + p.end_lateral_m);
+    return p.lateral_m;
+}
+
+float piece_center_lift(const PosePiece& p) {
+    if (p.use_endpoints || p.tilted_rung) return 0.5f * (p.start_lift_m + p.end_lift_m);
+    return p.lift_m;
+}
+
 PosePiece fade_unmatched(PosePiece piece, float weight) {
-    if (!piece.active) return {};
+    if (!piece.active || weight <= kMinVisibleBrightness) return {};
     const float b = piece.brightness * weight;
     if (b <= kMinVisibleBrightness) return {};
     piece.brightness = b;
-    const float grow = 0.25f + 0.75f * weight;
-    piece.width_scale *= grow;
-    piece.thickness_m *= grow;
-    if (!piece.use_endpoints && !piece.crossbar && !piece.tilted_rung) {
-        piece.length_scale *= grow;
-    }
+    scale_piece_geometry(piece, weight);
     piece.audio_glow_weight *= weight;
     piece.audio_lift_weight *= weight;
     piece.audio_width_weight *= weight;
@@ -217,19 +240,18 @@ void blend_slot(const PosePiece& a, const PosePiece& b, float t,
         return;
     }
 
-    // Incompatible silhouettes: interpolate shared location and crossfade only the affected piece.
-    const float lat = lerp_f(a.use_endpoints ? 0.5f * (a.start_lateral_m + a.end_lateral_m) : a.lateral_m,
-                             b.use_endpoints ? 0.5f * (b.start_lateral_m + b.end_lateral_m) : b.lateral_m, t);
-    const float lift = lerp_f(a.use_endpoints ? 0.5f * (a.start_lift_m + a.end_lift_m) : a.lift_m,
-                              b.use_endpoints ? 0.5f * (b.start_lift_m + b.end_lift_m) : b.lift_m, t);
+    // Incompatible silhouettes: interpolate shared location and crossfade with smooth geometry scaling.
+    const float lat = lerp_f(piece_center_lateral(a), piece_center_lateral(b), t);
+    const float lift = lerp_f(piece_center_lift(a), piece_center_lift(b), t);
     const float roll = lerp_f(a.roll_rad, b.roll_rad, t);
     const float pitch = lerp_f(a.pitch_rad, b.pitch_rad, t);
     const float slide = lerp_f(a.slide_m, b.slide_m, t);
 
     auto place_at = [&](PosePiece p, float w) -> PosePiece {
+        if (w <= kMinVisibleBrightness) return {};
         p.brightness *= w;
         if (p.brightness <= kMinVisibleBrightness) return {};
-        if (p.use_endpoints) {
+        if (p.use_endpoints || p.tilted_rung) {
             const float cur_lat = 0.5f * (p.start_lateral_m + p.end_lateral_m);
             const float cur_lift = 0.5f * (p.start_lift_m + p.end_lift_m);
             const float dlat = lat - cur_lat;
@@ -238,6 +260,8 @@ void blend_slot(const PosePiece& a, const PosePiece& b, float t,
             p.end_lateral_m += dlat;
             p.start_lift_m = std::max(0.0f, p.start_lift_m + dlift);
             p.end_lift_m = std::max(0.0f, p.end_lift_m + dlift);
+        } else if (p.crossbar) {
+            p.lift_m = std::max(0.0f, lift);
         } else {
             p.lateral_m = lat;
             p.lift_m = std::max(0.0f, lift);
@@ -245,6 +269,7 @@ void blend_slot(const PosePiece& a, const PosePiece& b, float t,
         p.roll_rad = roll;
         p.pitch_rad = pitch;
         p.slide_m = slide;
+        scale_piece_geometry(p, w);
         p.audio_glow_weight *= w;
         p.audio_lift_weight *= w;
         p.audio_width_weight *= w;
@@ -316,6 +341,8 @@ void emit_one_piece(const PosePiece& piece,
                     const CruiseTransformConfig& config,
                     std::vector<Segment>& out) {
     if (!piece.active || piece.brightness <= kMinVisibleBrightness) return;
+    if (piece.width_scale <= 1e-4f) return;
+    if (!piece.use_endpoints && !piece.crossbar && !piece.tilted_rung && piece.length_scale <= 1e-4f) return;
 
     const Segment& base = input_segments[seg_index];
     Segment seg = base;
@@ -323,8 +350,8 @@ void emit_one_piece(const PosePiece& piece,
     seg.roll_rad = piece.roll_rad;
     seg.pitch_rad = piece.pitch_rad;
     seg.thickness_m = std::max(0.0f, piece.thickness_m);
-    seg.width_scale = std::max(0.02f, piece.width_scale);
-    seg.length_scale = std::max(0.02f, piece.length_scale);
+    seg.width_scale = std::max(0.0f, piece.width_scale);
+    seg.length_scale = std::max(0.0f, piece.length_scale);
     seg.brightness = std::clamp(piece.brightness, 0.0f, 2.0f);
     seg.audio_glow_weight = std::max(0.0f, piece.audio_glow_weight);
     seg.audio_lift_weight = std::max(0.0f, piece.audio_lift_weight);
@@ -356,9 +383,10 @@ void emit_one_piece(const PosePiece& piece,
     }
 
     if (piece.crossbar) {
+        const float half_span = std::abs(piece.lateral_m);
+        if (half_span <= 1e-4f) return;
         const RoadFrame rf = segment_right(base);
         const Point mid = lerp_point(base.start, base.end, 0.5f);
-        const float half_span = std::max(0.05f, std::abs(piece.lateral_m));
         const float lift = std::clamp(piece.lift_m, 0.0f, ceiling);
         seg.start = {mid.x - rf.rx * half_span, mid.y + lift, mid.z - rf.rz * half_span};
         seg.end = {mid.x + rf.rx * half_span, mid.y + lift, mid.z + rf.rz * half_span};
@@ -616,7 +644,7 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
                 pose.aux.active = true;
                 pose.aux.shape = SegmentShape::stroke;
                 pose.aux.use_endpoints = true;
-                pose.aux.width_scale = lerp_f(0.16f, 0.52f, clamped);
+                pose.aux.width_scale = 0.52f * std::sqrt(clamped);
                 pose.aux.thickness_m = 0.10f * clamped * depth;
                 pose.aux.brightness = 1.45f * clamped;
                 pose.aux.start_lift_m = aux_lift;
@@ -987,7 +1015,7 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
             pose.aux.shape = SegmentShape::point;
             pose.aux.lateral_m = pose.center.lateral_m;
             pose.aux.lift_m = pose.center.lift_m;
-            pose.aux.width_scale = 0.28f + 0.32f * flare;
+            pose.aux.width_scale = 0.60f * std::sqrt(flare);
             pose.aux.thickness_m = 0.24f * depth;
             pose.aux.brightness = 1.65f * flare;
             pose.aux.audio_glow_weight = 1.75f;

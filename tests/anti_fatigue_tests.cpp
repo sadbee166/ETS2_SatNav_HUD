@@ -1033,6 +1033,115 @@ int main() {
         }
     }
 
+    // 15. Smooth geometry size animations across incompatible & unmatched transitions (no instant size pops).
+    {
+        const CruiseTransformConfig ct;
+        const auto base = straight(40.0f);
+        const StationPose neutral = normal_station_pose();
+
+        auto emit_blend = [&](const StationPose& a, const StationPose& b, std::size_t idx, float t) {
+            std::vector<Segment> out;
+            emit_station_pose(blend_station_pose(a, b, t), base, idx, 1.0f, ct, out);
+            return out;
+        };
+        auto find_shape = [](const std::vector<Segment>& segs, SegmentShape shape) -> const Segment* {
+            for (const auto& s : segs) if (s.shape == shape) return &s;
+            return nullptr;
+        };
+
+        // 15a. normal -> constellation (star station): arrow shrinks smoothly to 0, orb grows smoothly from 0.
+        const StationEvalContext star_ctx{0, 1.0f, base[0].center_distance_m, 1.0, 1.0f, nullptr};
+        const StationPose star_pose = evaluate_mode_pose(CruiseTransformMode::constellation, star_ctx, ct);
+        const float full_star_w = star_pose.center.width_scale;
+        float prev_arrow_w = 2.0f, prev_arrow_l = 2.0f, prev_orb_w = 0.0f;
+        for (const float t : {0.05f, 0.25f, 0.50f, 0.75f, 0.95f}) {
+            const auto segs = emit_blend(neutral, star_pose, 0, t);
+            const Segment* arrow = find_shape(segs, SegmentShape::full);
+            const Segment* orb = find_shape(segs, SegmentShape::point);
+            require(arrow && orb, "star station crossfades full chevron and constellation orb");
+            require(arrow->width_scale < prev_arrow_w && arrow->length_scale < prev_arrow_l,
+                    "outgoing chevron width and length shrink monotonically into constellation star");
+            require(orb->width_scale > prev_orb_w,
+                    "incoming constellation orb grows monotonically");
+            if (t <= 0.06f) {
+                require(orb->width_scale < 0.10f * full_star_w,
+                        "constellation orb starts near zero size instead of popping at full radius");
+            }
+            if (t >= 0.94f) {
+                require(arrow->width_scale < 0.10f && arrow->length_scale < 0.10f,
+                        "outgoing chevron shrinks near zero before disappearing");
+            }
+            prev_arrow_w = arrow->width_scale;
+            prev_arrow_l = arrow->length_scale;
+            prev_orb_w = orb->width_scale;
+        }
+
+        // 15b. normal -> constellation (non-star station): unmatched chevron shrinks smoothly past old 25% floor.
+        const StationEvalContext non_star_ctx{1, 1.0f, base[1].center_distance_m, 1.0, 1.0f, nullptr};
+        const StationPose non_star_pose = evaluate_mode_pose(CruiseTransformMode::constellation, non_star_ctx, ct);
+        const auto near_end = emit_blend(neutral, non_star_pose, 1, 0.95f);
+        require(near_end.size() == 1 && near_end[0].width_scale < 0.10f && near_end[0].length_scale < 0.10f,
+                "unmatched non-star chevrons shrink smoothly below 10% instead of flooring at 25%");
+
+        // 15c. normal -> runway (pylon station): pylon height, width, and length grow smoothly from near 0.
+        const StationPose rw_pose = evaluate_mode_pose(CruiseTransformMode::runway, star_ctx, ct);
+        const float full_pylon_h = rw_pose.left.thickness_m;
+        const float full_pylon_w = rw_pose.left.width_scale;
+        const float full_pylon_l = rw_pose.left.length_scale;
+        const auto rw_early = emit_blend(neutral, rw_pose, 0, 0.05f);
+        const auto rw_mid = emit_blend(neutral, rw_pose, 0, 0.50f);
+        const Segment* py_early = find_shape(rw_early, SegmentShape::pylon);
+        const Segment* py_mid = find_shape(rw_mid, SegmentShape::pylon);
+        require(py_early && py_mid, "runway transition emits pylons");
+        require(py_early->thickness_m < 0.10f * full_pylon_h &&
+                py_early->width_scale < 0.10f * full_pylon_w &&
+                py_early->length_scale < 0.10f * full_pylon_l &&
+                py_mid->thickness_m > py_early->thickness_m &&
+                py_mid->thickness_m < full_pylon_h,
+                "runway pylons grow smoothly from near-zero height, width, and length");
+
+        // 15d. normal -> maglev & double_helix: extruded bars, crossbars, and tilted rungs animate smoothly.
+        const StationPose mg_pose = evaluate_mode_pose(CruiseTransformMode::maglev, star_ctx, ct);
+        const StationPose dh_pose = evaluate_mode_pose(CruiseTransformMode::double_helix, star_ctx, ct);
+        const auto mg_early = emit_blend(neutral, mg_pose, 0, 0.05f);
+        const auto mg_full = emit_blend(neutral, mg_pose, 0, 1.0f);
+        float early_cb_span = 0.0f, full_cb_span = 0.0f, early_rail_h = 10.0f;
+        for (const auto& s : mg_early) {
+            if (s.shape == SegmentShape::stroke && s.extruded_bar) {
+                const float span = std::abs(s.end.x - s.start.x);
+                if (span > 0.01f) early_cb_span = span;
+                else early_rail_h = std::min(early_rail_h, s.thickness_m);
+            }
+        }
+        for (const auto& s : mg_full) {
+            if (s.shape == SegmentShape::stroke && s.extruded_bar) {
+                const float span = std::abs(s.end.x - s.start.x);
+                if (span > 0.5f) full_cb_span = span;
+            }
+        }
+        require(early_cb_span > 0.0f && early_cb_span < 0.10f * full_cb_span &&
+                early_rail_h < 0.10f * mg_pose.left.thickness_m,
+                "maglev rails and crossbars grow smoothly from near-zero thickness and span");
+
+        // Crossfading maglev (crossbar) -> double_helix (tilted_rung) keeps crossbar centered and scales both spans.
+        const auto mg_dh_early = emit_blend(mg_pose, dh_pose, 0, 0.10f);
+        bool saw_centered_cb = false, saw_small_rung = false;
+        const float full_rung_span = std::hypot(dh_pose.aux.end_lateral_m - dh_pose.aux.start_lateral_m,
+                                                dh_pose.aux.end_lift_m - dh_pose.aux.start_lift_m);
+        for (const auto& s : mg_dh_early) {
+            if (s.shape == SegmentShape::stroke && s.extruded_bar && std::abs(s.end.x - s.start.x) > 0.5f) {
+                saw_centered_cb = near(0.5f * (s.start.x + s.end.x), 0.0f, 1e-3f);
+            }
+            if (s.shape == SegmentShape::stroke && !s.extruded_bar && s.transverse &&
+                near(s.start.z, s.end.z, 1e-3f)) {
+                const float span = std::hypot(s.end.x - s.start.x, s.end.y - s.start.y);
+                if (span < 0.20f * full_rung_span) saw_small_rung = true;
+            }
+        }
+        require(saw_centered_cb && saw_small_rung,
+                "maglev crossbar stays centered and helix tilted rung grows smoothly from midpoint during switch");
+    }
+
     std::cout << "Anti-fatigue and cruise transform tests passed\n";
     return 0;
 }

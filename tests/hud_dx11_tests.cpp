@@ -844,7 +844,35 @@ int main(int argc, char** argv) try {
             // Verify extruded bar alone renders pixels.
             hud::DrivingLineFrame bar_only = cruise_frame;
             bar_only.instances = {cruise_frame.instances[1]};
-            check(draw_and_count(bar_only, 0.01f) > 0, "3D extruded prism bar renders visible pixels");
+            const std::size_t full_bar_lit = draw_and_count(bar_only, 0.01f);
+            check(full_bar_lit > 0, "3D extruded prism bar renders visible pixels");
+
+            // Verify shader respects small animated geometry scales without snapping to hard minimum floors.
+            hud::DrivingLineFrame full_orb = cruise_frame;
+            full_orb.instances = {cruise_frame.instances[2]};
+            const std::size_t full_orb_lit = draw_and_count(full_orb, 0.01f);
+            hud::DrivingLineFrame tiny_orb = full_orb;
+            tiny_orb.instances[0].width_scale *= 0.05f;
+            tiny_orb.instances[0].extra_lift_m *= 0.05f;
+            tiny_orb.instances[0].start_lift_m *= 0.05f;
+            tiny_orb.instances[0].end_lift_m *= 0.05f;
+            const std::size_t tiny_orb_lit = draw_and_count(tiny_orb, 0.01f);
+            check(full_orb_lit > 4 && tiny_orb_lit < full_orb_lit / 3,
+                  "Constellation orb shrinks smoothly in shader without popping to a large floor");
+
+            const std::size_t full_pylon_lit = draw_and_count(pylon_only, 0.01f);
+            hud::DrivingLineFrame tiny_pylon = pylon_only;
+            tiny_pylon.instances[0].thickness_m *= 0.05f;
+            tiny_pylon.instances[0].width_scale *= 0.05f;
+            tiny_pylon.instances[0].length_scale *= 0.05f;
+            const std::size_t tiny_pylon_lit = draw_and_count(tiny_pylon, 0.01f);
+            check(full_pylon_lit > 4 && tiny_pylon_lit < full_pylon_lit / 3,
+                  "Standing pylon shrinks smoothly in shader without 15cm minimum height floor");
+
+            hud::DrivingLineFrame zero_pylon = pylon_only;
+            zero_pylon.instances[0].thickness_m = 0.0f;
+            check(draw_and_count(zero_pylon, 0.01f) == 0,
+                  "Zero-height pylon culls cleanly to zero pixels");
         }
         ComPtr<ID3D11RenderTargetView> restored_rtv;
         ComPtr<ID3D11DepthStencilView> restored_dsv;
