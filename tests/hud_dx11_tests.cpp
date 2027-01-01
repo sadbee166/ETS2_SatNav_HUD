@@ -769,38 +769,82 @@ int main(int argc, char** argv) try {
               "Native projection jitter/center shifts the marker");
         check(draw_and_count(dl_frame, 0.01f) > 0, "Full route renders in the native pass");
 
-        // Verify all new cruise shapes (stroke, continuous strand, point, origami hinge) render cleanly.
+        // Verify all 3D cruise shapes (cylindrical tube, extruded bar, orb+tether, standing pylon, origami hinge) render cleanly.
         {
             std::vector<satnav::Segment> cruise_segs;
-            satnav::Segment stroke_seg{};
-            stroke_seg.start = {-0.75f, 0.05f, -8.0f};
-            stroke_seg.end = {-0.75f, 0.08f, -11.0f};
-            stroke_seg.center_distance_m = 9.5f;
-            stroke_seg.shape = satnav::SegmentShape::stroke;
-            stroke_seg.width_scale = 0.28f;
-            stroke_seg.use_segment_length = true;
-            cruise_segs.push_back(stroke_seg);
+            satnav::Segment tube_seg{};
+            tube_seg.start = {-0.75f, 0.35f, -8.0f};
+            tube_seg.end = {-0.75f, 0.55f, -11.0f};
+            tube_seg.start_lift_m = 0.35f;
+            tube_seg.end_lift_m = 0.55f;
+            tube_seg.center_distance_m = 9.5f;
+            tube_seg.shape = satnav::SegmentShape::stroke;
+            tube_seg.width_scale = 0.28f;
+            tube_seg.thickness_m = 0.12f;
+            tube_seg.use_segment_length = true;
+            cruise_segs.push_back(tube_seg);
+
+            satnav::Segment bar_seg{};
+            bar_seg.start = {0.75f, 0.15f, -8.0f};
+            bar_seg.end = {0.75f, 0.15f, -11.0f};
+            bar_seg.start_lift_m = 0.15f;
+            bar_seg.end_lift_m = 0.15f;
+            bar_seg.center_distance_m = 9.5f;
+            bar_seg.shape = satnav::SegmentShape::stroke;
+            bar_seg.width_scale = 0.32f;
+            bar_seg.thickness_m = 0.18f;
+            bar_seg.use_segment_length = true;
+            bar_seg.extruded_bar = true;
+            cruise_segs.push_back(bar_seg);
 
             satnav::Segment pt_seg{};
-            pt_seg.start = {0.35f, 0.02f, -10.0f};
-            pt_seg.end = {0.35f, 0.02f, -11.0f};
+            pt_seg.start = {0.35f, 0.0f, -10.0f};
+            pt_seg.end = {0.35f, 0.0f, -11.0f};
+            pt_seg.extra_lift_m = 0.65f;
+            pt_seg.start_lift_m = 0.65f;
+            pt_seg.end_lift_m = 0.65f;
             pt_seg.center_distance_m = 10.5f;
             pt_seg.shape = satnav::SegmentShape::point;
             pt_seg.width_scale = 0.40f;
+            pt_seg.thickness_m = 0.22f;
+            pt_seg.ground_tether = true;
             cruise_segs.push_back(pt_seg);
 
+            satnav::Segment pylon_seg{};
+            pylon_seg.start = {-1.35f, 0.0f, -11.0f};
+            pylon_seg.end = {-1.35f, 0.0f, -12.0f};
+            pylon_seg.center_distance_m = 11.5f;
+            pylon_seg.shape = satnav::SegmentShape::pylon;
+            pylon_seg.roll_rad = -0.28f;
+            pylon_seg.pitch_rad = -0.20f;
+            pylon_seg.width_scale = 0.26f;
+            pylon_seg.thickness_m = 0.55f;
+            cruise_segs.push_back(pylon_seg);
+
             satnav::Segment ori_l{};
-            ori_l.start = {0.0f, 0.01f, -12.0f};
-            ori_l.end = {0.0f, 0.01f, -13.0f};
+            ori_l.start = {0.0f, 0.0f, -12.0f};
+            ori_l.end = {0.0f, 0.0f, -13.0f};
+            ori_l.extra_lift_m = 0.30f;
+            ori_l.start_lift_m = 0.30f;
+            ori_l.end_lift_m = 0.30f;
             ori_l.center_distance_m = 12.5f;
             ori_l.shape = satnav::SegmentShape::left_wing;
             ori_l.roll_rad = -1.0f;
+            ori_l.thickness_m = 0.07f;
             ori_l.hinge_inner = true;
             cruise_segs.push_back(ori_l);
 
             const auto cruise_frame = hud::build_gpu_driving_line_frame(cruise_segs, wave, cfg);
-            check(cruise_frame.instances.size() == 3, "Packs stroke, point, and hinged origami instances");
-            check(draw_and_count(cruise_frame, 0.01f) > 0, "New cruise shapes render visible pixels in DX11 pass");
+            check(cruise_frame.instances.size() == 5, "Packs tube, extruded bar, orb+tether, pylon, and origami instances");
+            check(draw_and_count(cruise_frame, 0.01f) > 0, "All 3D cruise shapes render visible pixels in DX11 pass");
+            // Verify pylon alone renders pixels (confirming VS culling doesn't discard all visible faces).
+            hud::DrivingLineFrame pylon_only = cruise_frame;
+            pylon_only.instances = {cruise_frame.instances[3]};
+            check(draw_and_count(pylon_only, 0.01f) > 0, "3D standing pylon renders visible pixels");
+            // Verify extruded bar alone renders pixels.
+            hud::DrivingLineFrame bar_only = cruise_frame;
+            bar_only.instances = {cruise_frame.instances[1]};
+            check(draw_and_count(bar_only, 0.01f) > 0, "3D extruded prism bar renders visible pixels");
         }
         ComPtr<ID3D11RenderTargetView> restored_rtv;
         ComPtr<ID3D11DepthStencilView> restored_dsv;

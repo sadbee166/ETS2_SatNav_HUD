@@ -775,6 +775,56 @@ int main() {
             require(max_hb_lat > 0.5f && (max_hb_br - min_hb_br) > 0.8f && saw_hb_flare,
                     "heartbeat exhibits lateral ECG deflection, high brightness contrast, and peak flare");
 
+            // Stereoscopic 3D depth checks across redesigned cruise modes.
+            float max_hb_lift = 0.0f;
+            for (const double sample_t : {1.0, 1.022}) {
+                for (int d = 0; d < 40; ++d) {
+                    const StationPose p = evaluate_mode_pose(
+                        CruiseTransformMode::heartbeat, {d, 1.0f, static_cast<float>(d) + 0.5f, sample_t, 1.0f, nullptr}, ct);
+                    max_hb_lift = std::max(max_hb_lift, std::max(p.center.start_lift_m, p.center.end_lift_m));
+                }
+            }
+            require(max_hb_lift > 0.70f, "heartbeat R-peak shoots vertically in 3D");
+
+            float min_star_y = 10.0f, max_star_y = 0.0f;
+            bool saw_tether = false;
+            for (int d = 0; d < 80; ++d) {
+                const StationPose p = evaluate_mode_pose(
+                    CruiseTransformMode::constellation, {d, 1.0f, static_cast<float>(d) + 0.5f, 1.0, 1.0f, nullptr}, ct);
+                if (p.center.active) {
+                    min_star_y = std::min(min_star_y, p.center.lift_m);
+                    max_star_y = std::max(max_star_y, p.center.lift_m);
+                    if (p.center.ground_tether) saw_tether = true;
+                }
+            }
+            require((max_star_y - min_star_y) > 0.30f && saw_tether,
+                    "constellation spreads stars across 3D altitude with ground tethers");
+
+            bool saw_helix_rung = false;
+            for (int d = 0; d < 16; ++d) {
+                const StationPose p = evaluate_mode_pose(
+                    CruiseTransformMode::double_helix, {d, 1.0f, static_cast<float>(d) + 0.5f, 1.0, 1.0f, nullptr}, ct);
+                if (p.aux.active && p.aux.tilted_rung) saw_helix_rung = true;
+            }
+            require(saw_helix_rung, "double_helix emits periodic 3D base-pair cross-rungs");
+
+            const StationPose rw = evaluate_mode_pose(CruiseTransformMode::runway, {0, 1.0f, 10.0f, 1.0, 1.0f, nullptr}, ct);
+            require(rw.left.active && rw.left.shape == SegmentShape::pylon &&
+                    rw.left.thickness_m > 0.35f && rw.left.roll_rad < 0.0f && rw.right.roll_rad > 0.0f,
+                    "runway emits paired inward-canted 3D standing pylons");
+
+            const StationPose ms = evaluate_mode_pose(CruiseTransformMode::morse, {0, 1.0f, 10.0f, 1.0, 1.0f, nullptr}, ct);
+            const StationPose mg = evaluate_mode_pose(CruiseTransformMode::maglev, {0, 1.0f, 10.0f, 1.0, 1.0f, nullptr}, ct);
+            require(ms.center.active && ms.center.extruded_bar && ms.center.thickness_m > 0.05f &&
+                    mg.left.active && mg.left.extruded_bar && mg.aux.active && mg.aux.extruded_bar,
+                    "morse and maglev emit 3D extruded prism monoliths/beams");
+
+            const StationPose cd = evaluate_mode_pose(CruiseTransformMode::condense, {0, 1.0f, 10.0f, 1.0, 1.0f, nullptr}, ct);
+            const StationPose uz = evaluate_mode_pose(CruiseTransformMode::unzip, {0, 1.0f, 10.0f, 1.0, 1.0f, nullptr}, ct);
+            require(cd.center.pitch_rad > 0.05f && cd.center.thickness_m > 0.03f &&
+                    std::abs(uz.center.roll_rad) > 0.2f && uz.center.thickness_m > 0.03f,
+                    "condense and unzip have 3D pitch/roll and slab thickness");
+
             float min_rip_lat = 10.0f, max_rip_lat = 0.0f;
             for (int d = 0; d < 30; ++d) {
                 const StationPose p = evaluate_mode_pose(

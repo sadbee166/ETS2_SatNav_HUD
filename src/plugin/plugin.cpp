@@ -527,7 +527,9 @@ void update_trace() {
         const float lift = road_offset + std::max(0.0f, extra_lift);
         const float glow_val = wave.intensity * line.audio_glow_intensity * segment.audio_glow_weight;
         const int glow_tier = glow_val >= 0.60f ? 2 : glow_val >= 0.22f ? 1 : 0;
-        if (segment.shape == satnav::SegmentShape::stroke || segment.shape == satnav::SegmentShape::point) {
+        if (segment.shape == satnav::SegmentShape::stroke ||
+            segment.shape == satnav::SegmentShape::point ||
+            segment.shape == satnav::SegmentShape::pylon) {
             const float level_f = std::clamp(segment.brightness * (0.67f + 0.33f * std::min(glow_val, 1.0f)), 0.0f, 1.0f);
             const int thread_level = static_cast<int>(std::lround(level_f * rto::world::center_thread_levels));
             if (thread_level > 0) {

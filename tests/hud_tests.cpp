@@ -629,34 +629,43 @@ void test_hud_config_parse_and_roundtrip() {
     // All 13 cruise modes and extended parameters round-trip cleanly.
     std::string all13_report;
     const auto all13 = hud::parse_hud_config(
+        "[driving_line]\n"
+        "audio_3d_intensity=1.75\nnormal_arrow_3d=0.60\n"
         "[cruise_transform]\n"
         "mode=condense, comet, morse, constellation, double_helix, unzip, runway, maglev, split_wing, origami, breathing, heartbeat, ripple\n"
         "sequence_override=1\n"
         "sequence=ripple, condense, comet, comet, origami, double_helix\n"
-        "switch_sweep_fraction=0.40\nlift_ceiling_m=0.42\n"
+        "switch_sweep_fraction=0.40\nlift_ceiling_m=1.25\n"
+        "stereo_depth_scale=1.35\nground_reflection=0.65\nnear_taper_m=18.0\naltitude_color_shift=0.50\n"
         "comet_spacing_m=30\ncomet_tail_m=9\ncomet_speed_mps=14\n"
-        "morse_unit_m=2.5\nconstellation_spacing_m=5\nconstellation_spread_m=0.50\n"
-        "helix_wavelength_m=68\nhelix_radius_m=0.80\nhelix_height_m=0.15\nhelix_period_s=10\n"
-        "runway_spacing_m=8\nmaglev_crossbar_m=10\norigami_max_deg=70\norigami_period_s=6\n"
-        "origami_wavelength_m=42\norigami_lift_m=0.26\n"
-        "breathing_amplitude=0.25\nbreathing_period_s=9\nbreathing_wavelength_m=44\nbreathing_lift_m=0.18\n"
-        "heartbeat_spacing_m=40\nheartbeat_lateral_m=1.10\n"
-        "ripple_wavelength_m=20\nripple_height_m=0.16\nripple_spread_m=1.30\n", &all13_report);
+        "morse_unit_m=2.5\nconstellation_spacing_m=5\nconstellation_spread_m=0.50\nconstellation_height_m=1.05\n"
+        "helix_wavelength_m=68\nhelix_radius_m=0.80\nhelix_height_m=0.45\nhelix_period_s=10\n"
+        "runway_spacing_m=8\nrunway_height_m=0.70\nmaglev_crossbar_m=10\norigami_max_deg=70\norigami_period_s=6\n"
+        "origami_wavelength_m=42\norigami_lift_m=0.48\n"
+        "breathing_amplitude=0.25\nbreathing_period_s=9\nbreathing_wavelength_m=44\nbreathing_lift_m=0.38\n"
+        "heartbeat_spacing_m=40\nheartbeat_lateral_m=1.10\nheartbeat_height_m=0.92\n"
+        "ripple_wavelength_m=20\nripple_height_m=0.46\nripple_spread_m=1.30\n", &all13_report);
     CHECK(all13_report.empty());
     const auto all13_saved = hud::parse_hud_config(hud::format_hud_config(all13), &all13_report);
     CHECK(all13_report.empty());
     const auto& c13 = all13_saved.driving_line.anti_fatigue.cruise_transform;
+    CHECK(near(all13_saved.driving_line.audio_3d_intensity, 1.75f) &&
+          near(all13_saved.driving_line.normal_arrow_3d, 0.60f));
     CHECK(c13.mode == satnav::kAllCruiseTransformModes);
     CHECK(c13.sequence.size() == 6 && c13.sequence[2] == satnav::CruiseTransformMode::comet &&
           c13.sequence[3] == satnav::CruiseTransformMode::comet);
-    CHECK(near(c13.switch_sweep_fraction, 0.40f) && near(c13.lift_ceiling_m, 0.42f));
+    CHECK(near(c13.switch_sweep_fraction, 0.40f) && near(c13.lift_ceiling_m, 1.25f));
+    CHECK(near(c13.stereo_depth_scale, 1.35f) && near(c13.ground_reflection, 0.65f) &&
+          near(c13.near_taper_m, 18.0f) && near(c13.altitude_color_shift, 0.50f));
     CHECK(near(c13.comet_spacing_m, 30.0f) && near(c13.morse_unit_m, 2.5f));
-    CHECK(near(c13.helix_wavelength_m, 68.0f) && near(c13.origami_max_deg, 70.0f));
-    CHECK(near(c13.origami_wavelength_m, 42.0f) && near(c13.origami_lift_m, 0.26f));
+    CHECK(near(c13.constellation_height_m, 1.05f) && near(c13.runway_height_m, 0.70f));
+    CHECK(near(c13.helix_wavelength_m, 68.0f) && near(c13.helix_height_m, 0.45f) &&
+          near(c13.origami_max_deg, 70.0f));
+    CHECK(near(c13.origami_wavelength_m, 42.0f) && near(c13.origami_lift_m, 0.48f));
     CHECK(near(c13.breathing_amplitude, 0.25f) && near(c13.breathing_wavelength_m, 44.0f) &&
-          near(c13.breathing_lift_m, 0.18f));
-    CHECK(near(c13.heartbeat_lateral_m, 1.10f) && near(c13.ripple_height_m, 0.16f) &&
-          near(c13.ripple_spread_m, 1.30f));
+          near(c13.breathing_lift_m, 0.38f));
+    CHECK(near(c13.heartbeat_lateral_m, 1.10f) && near(c13.heartbeat_height_m, 0.92f) &&
+          near(c13.ripple_height_m, 0.46f) && near(c13.ripple_spread_m, 1.30f));
 
     // Retired keys from older INIs are silently skipped without parse warnings.
     std::string legacy_fatigue_report;

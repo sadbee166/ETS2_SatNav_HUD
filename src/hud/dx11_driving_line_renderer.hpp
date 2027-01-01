@@ -15,7 +15,7 @@
 
 namespace hud {
 
-// Compact GPU-ready instance for a single driving-line arrow, stroke, point, center thread, or drift glow.
+// Compact GPU-ready instance for a single 3D driving-line arrow, stroke, point, pylon, center thread, or drift glow.
 struct alignas(16) GpuDrivingLineInstance {
     float start[3]{};
     float center_distance_m = 0.0f;
@@ -29,12 +29,16 @@ struct alignas(16) GpuDrivingLineInstance {
     float audio_glow_weight = 1.0f;
     float audio_lift_weight = 1.0f;
     float audio_width_weight = 1.0f;
+    float pitch_rad = 0.0f;
+    float thickness_m = 0.0f;
+    float start_lift_m = 0.0f;
+    float end_lift_m = 0.0f;
     std::uint32_t band = 0;  // 0=blue, 1=green, 2=yellow, 3=red
-    std::uint32_t shape = 0; // 0=full, 1=left_wing, 2=right_wing, 3=center_thread, 5=stroke, 6=point
+    std::uint32_t shape = 0; // 0=full, 1=left_wing, 2=right_wing, 3=center_thread, 5=stroke, 6=point, 7=pylon
     std::uint32_t kind = 0;  // 0=guide/thread, 1=drift_glow
-    std::uint32_t flags = 0; // bit 0=hinge_inner, bit 1=use_segment_length
+    std::uint32_t flags = 0; // bit 0=hinge_inner, bit 1=use_segment_length, bit 2=extruded_bar, bit 3=ground_tether, bit 4=transverse
 };
-static_assert(sizeof(GpuDrivingLineInstance) == 80);
+static_assert(sizeof(GpuDrivingLineInstance) == 96);
 
 struct DrivingLineFrame {
     std::vector<GpuDrivingLineInstance> instances;
@@ -43,7 +47,12 @@ struct DrivingLineFrame {
     float arrow_length_m = 0.90f;
     float road_offset_m = 0.12f;
     float world_luminance = 0.01f;
-    float lift_ceiling_m = 0.36f;
+    float lift_ceiling_m = 1.10f;
+    float stereo_depth_scale = 1.0f;
+    float ground_reflection = 0.45f;
+    float near_taper_m = 14.0f;
+    float altitude_color_shift = 0.35f;
+    float normal_arrow_3d = 0.35f;
     bool audio_reactive = false;
     float audio_pulse_length_m = 6.0f;
     float audio_falloff_distance_m = 250.0f;
@@ -52,6 +61,7 @@ struct DrivingLineFrame {
     float audio_lift_intensity = 1.0f;
     float audio_thread_intensity = 1.0f;
     float audio_cruise_pattern_intensity = 1.0f;
+    float audio_3d_intensity = 1.0f;
 };
 
 // Packs CPU route segments into GPU instances (zero wave math or quaternion transforms on CPU).

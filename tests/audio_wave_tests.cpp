@@ -279,14 +279,25 @@ int main() {
                 std::abs(mp1.center.audio_distance_m - mp2.center.audio_distance_m) < 0.01f,
                 "morse lights each stroke as a single unit at its midpoint");
 
-        // Morph blending: audio weights blend cleanly without doubling or vanishing.
+        // Morph blending: audio weights blend cleanly without doubling or vanishing
+        // across both compatible silhouettes (double_helix -> ripple) and crossfaded shapes (runway -> maglev).
         const StationPose r0 = evaluate_mode_pose(CruiseTransformMode::runway, {0, 1.0f, 10.0f, 1.0, 1.0f, &active_audio}, ct);
         const StationPose m0 = evaluate_mode_pose(CruiseTransformMode::maglev, {0, 1.0f, 10.0f, 1.0, 1.0f, &active_audio}, ct);
         const StationPose blended = blend_station_pose(r0, m0, 0.5f);
         const float lo_w = std::min(r0.left.audio_glow_weight, m0.left.audio_glow_weight);
         const float hi_w = std::max(r0.left.audio_glow_weight, m0.left.audio_glow_weight);
-        require(blended.left.active && blended.left.audio_glow_weight >= lo_w - 1e-4f &&
-                blended.left.audio_glow_weight <= hi_w + 1e-4f,
+        const float total_w = blended.left.audio_glow_weight +
+                              (blended.fade_left.active ? blended.fade_left.audio_glow_weight : 0.0f);
+        require(blended.left.active && total_w >= lo_w - 1e-4f && total_w <= hi_w + 1e-4f,
                 "blended audio glow weight neither doubles nor vanishes mid-switch");
+        const StationPose hx0 = evaluate_mode_pose(CruiseTransformMode::double_helix, {2, 1.0f, 10.0f, 1.0, 1.0f, &active_audio}, ct);
+        const StationPose rp0 = evaluate_mode_pose(CruiseTransformMode::ripple, {2, 1.0f, 10.0f, 1.0, 1.0f, &active_audio}, ct);
+        const StationPose compat = blend_station_pose(hx0, rp0, 0.5f);
+        const float c_lo = std::min(hx0.left.audio_glow_weight, rp0.left.audio_glow_weight);
+        const float c_hi = std::max(hx0.left.audio_glow_weight, rp0.left.audio_glow_weight);
+        require(compat.left.active && !compat.fade_left.active &&
+                compat.left.audio_glow_weight >= c_lo - 1e-4f &&
+                compat.left.audio_glow_weight <= c_hi + 1e-4f,
+                "compatible morph blends audio glow weight smoothly in-place");
     }
 }

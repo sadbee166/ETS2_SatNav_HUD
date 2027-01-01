@@ -114,7 +114,11 @@ struct CruiseTransformConfig {
     float switch_min_s = 1.5f;
     float switch_max_s = 3.0f;
     float switch_sweep_fraction = 0.35f;
-    float lift_ceiling_m = 0.36f;
+    float lift_ceiling_m = 1.10f;
+    float stereo_depth_scale = 1.0f;
+    float ground_reflection = 0.45f;
+    float near_taper_m = 14.0f;
+    float altitude_color_shift = 0.35f;
     float cruise_speed_mps = 16.7f;
     float enter_delay_s = 2.0f;
     float steering_threshold = 0.20f;
@@ -124,7 +128,7 @@ struct CruiseTransformConfig {
     float split_offset_m = 1.35f;
     float wing_roll_deg = 25.0f;
     int condense_stride = 6;
-    float condense_lift_m = 0.08f;
+    float condense_lift_m = 0.24f;
     bool center_thread = true;
     float comet_spacing_m = 32.0f;
     float comet_tail_m = 8.0f;
@@ -132,24 +136,27 @@ struct CruiseTransformConfig {
     float morse_unit_m = 2.0f;
     float constellation_spacing_m = 4.0f;
     float constellation_spread_m = 0.45f;
+    float constellation_height_m = 0.95f;
     float helix_wavelength_m = 72.0f;
     float helix_radius_m = 0.75f;
-    float helix_height_m = 0.12f;
+    float helix_height_m = 0.42f;
     float helix_period_s = 12.0f;
     float runway_spacing_m = 6.0f;
+    float runway_height_m = 0.55f;
     float maglev_crossbar_m = 8.0f;
     float origami_max_deg = 78.0f;
     float origami_period_s = 4.5f;
     float origami_wavelength_m = 36.0f;
-    float origami_lift_m = 0.22f;
+    float origami_lift_m = 0.42f;
     float breathing_amplitude = 0.38f;
     float breathing_period_s = 4.8f;
     float breathing_wavelength_m = 36.0f;
-    float breathing_lift_m = 0.14f;
+    float breathing_lift_m = 0.36f;
     float heartbeat_spacing_m = 28.0f;
     float heartbeat_lateral_m = 0.95f;
+    float heartbeat_height_m = 0.85f;
     float ripple_wavelength_m = 20.0f;
-    float ripple_height_m = 0.22f;
+    float ripple_height_m = 0.42f;
     float ripple_spread_m = 1.15f;
 };
 
@@ -181,6 +188,8 @@ struct DrivingLine {
     float audio_lift_intensity = 1.0f;
     float audio_thread_intensity = 1.0f;
     float audio_cruise_pattern_intensity = 1.0f;
+    float audio_3d_intensity = 1.0f;
+    float normal_arrow_3d = 0.35f;
     float audio_wave_speed_mps = 45.0f;
     float audio_pulse_length_m = 6.0f;
     float audio_falloff_distance_m = 250.0f;
@@ -235,6 +244,7 @@ enum class SegmentShape {
     drift_glow,
     stroke,
     point,
+    pylon,
 };
 
 struct Segment {
@@ -246,6 +256,10 @@ struct Segment {
     float drift_glow_offset_m = 0.0f; // Positive to the right of the segment.
     float drift_glow_intensity = 0.0f;
     float roll_rad = 0.0f;
+    float pitch_rad = 0.0f;
+    float thickness_m = 0.0f;
+    float start_lift_m = 0.0f;
+    float end_lift_m = 0.0f;
     SegmentShape shape = SegmentShape::full;
     float center_thread_intensity = 0.0f;
     float width_scale = 1.0f;
@@ -256,6 +270,9 @@ struct Segment {
     float audio_width_weight = 1.0f;
     bool use_segment_length = false;
     bool hinge_inner = false;
+    bool extruded_bar = false;
+    bool ground_tether = false;
+    bool transverse = false;
 };
 
 // Spatially smooths raw map polylines, damps frame-to-frame placement jitter,

@@ -108,8 +108,16 @@ struct CruiseFloatSetting {
 constexpr CruiseFloatSetting cruise_ext_floats[] = {
     {"switch_sweep_fraction", &CruiseTransformConfig::switch_sweep_fraction, 0.0f, 0.85f, 2,
      "Fraction of switch duration spent staggering the morph wave from truck to horizon [0.00 .. 0.85].\n; 切换时长中用于从车头向地平线波浪推进的比例 [0.00 .. 0.85]。"},
-    {"lift_ceiling_m", &CruiseTransformConfig::lift_ceiling_m, 0.05f, 1.50f, 2,
-     "Shared maximum vertical lift across overlapping mode and audio effects (m) [0.05 .. 1.50].\n; 模式变形与音频脉冲叠加时的共享最大抬升高度（米）[0.05 .. 1.50]。"},
+    {"lift_ceiling_m", &CruiseTransformConfig::lift_ceiling_m, 0.05f, 2.00f, 2,
+     "Shared maximum vertical lift across overlapping mode and audio effects (m) [0.05 .. 2.00].\n; 模式变形与音频脉冲叠加时的共享最大抬升高度（米）[0.05 .. 2.00]。"},
+    {"stereo_depth_scale", &CruiseTransformConfig::stereo_depth_scale, 0.0f, 2.00f, 2,
+     "Master 3D stereoscopic thickness, extrusion height, and pitch multiplier [0.00 .. 2.00] (1.00 = default).\n; 3D 立体厚度、挤出高度与俯仰倾角总倍率 [0.00 .. 2.00]（1.00 为默认值）。"},
+    {"ground_reflection", &CruiseTransformConfig::ground_reflection, 0.0f, 1.00f, 2,
+     "Road-surface holographic reflection strength beneath elevated 3D effects [0.00 .. 1.00] (0 = off).\n; 悬空 3D 光效下方在路面上投射的全息倒影强度 [0.00 .. 1.00]（0 = 关闭）。"},
+    {"near_taper_m", &CruiseTransformConfig::near_taper_m, 0.0f, 40.0f, 1,
+     "Distance ahead over which tall 3D effects smoothly ramp to full vertical height (m) [0.0 .. 40.0] (0 = off).\n; 车头前方高大 3D 效果平滑过渡到完整高度的距离（米）[0.0 .. 40.0]（0 = 关闭）。"},
+    {"altitude_color_shift", &CruiseTransformConfig::altitude_color_shift, 0.0f, 1.00f, 2,
+     "Depth color-cue shift from deeper low-altitude tint to brighter peak highlight [0.00 .. 1.00] (0 = off).\n; 高度色彩深度提示强度：低处更深沉、高处更明亮 [0.00 .. 1.00]（0 = 关闭）。"},
     {"comet_spacing_m", &CruiseTransformConfig::comet_spacing_m, 8.0f, 120.0f, 1,
      "Distance between comet arrowheads in comet mode (m) [8.0 .. 120.0].\n; comet 模式下彗星箭头之间的间距（米）[8.0 .. 120.0]。"},
     {"comet_tail_m", &CruiseTransformConfig::comet_tail_m, 2.0f, 30.0f, 1,
@@ -122,16 +130,20 @@ constexpr CruiseFloatSetting cruise_ext_floats[] = {
      "Longitudinal spacing between constellation points (m) [1.5 .. 16.0].\n; constellation 模式下星点的纵向间距（米）[1.5 .. 16.0]。"},
     {"constellation_spread_m", &CruiseTransformConfig::constellation_spread_m, 0.05f, 1.50f, 2,
      "Maximum lateral jitter from centerline in constellation mode (m) [0.05 .. 1.50].\n; constellation 模式下星点相对中心线的最大横向偏移（米）[0.05 .. 1.50]。"},
+    {"constellation_height_m", &CruiseTransformConfig::constellation_height_m, 0.05f, 1.50f, 2,
+     "Maximum 3D vertical altitude of floating stars in constellation mode (m) [0.05 .. 1.50].\n; constellation 模式下悬浮星点的最大 3D 垂直高度（米）[0.05 .. 1.50]。"},
     {"helix_wavelength_m", &CruiseTransformConfig::helix_wavelength_m, 16.0f, 200.0f, 1,
      "Spatial wavelength of one full turn in double_helix mode (m) [16.0 .. 200.0].\n; double_helix 模式双螺旋单圈空间波长（米）[16.0 .. 200.0]。"},
     {"helix_radius_m", &CruiseTransformConfig::helix_radius_m, 0.15f, 2.00f, 2,
      "Lateral radius of each strand in double_helix mode (m) [0.15 .. 2.00].\n; double_helix 模式双螺旋每股的横向半径（米）[0.15 .. 2.00]。"},
-    {"helix_height_m", &CruiseTransformConfig::helix_height_m, 0.02f, 0.50f, 2,
-     "Vertical amplitude of each strand above its raised baseline in double_helix mode (m) [0.02 .. 0.50].\n; double_helix 模式双螺旋每股相对抬升基准的垂直振幅（米）[0.02 .. 0.50]。"},
+    {"helix_height_m", &CruiseTransformConfig::helix_height_m, 0.02f, 1.00f, 2,
+     "Vertical amplitude of each strand above its raised baseline in double_helix mode (m) [0.02 .. 1.00].\n; double_helix 模式双螺旋每股相对抬升基准的垂直振幅（米）[0.02 .. 1.00]。"},
     {"helix_period_s", &CruiseTransformConfig::helix_period_s, 2.0f, 60.0f, 1,
      "Seconds per full rotation in double_helix mode (s) [2.0 .. 60.0].\n; double_helix 模式双螺旋旋转一周的周期（秒）[2.0 .. 60.0]。"},
     {"runway_spacing_m", &CruiseTransformConfig::runway_spacing_m, 2.0f, 24.0f, 1,
-     "Longitudinal spacing between paired markers in runway mode (m) [2.0 .. 24.0].\n; runway 模式下成对跑道灯标的纵向间距（米）[2.0 .. 24.0]。"},
+     "Longitudinal spacing between paired pylons in runway mode (m) [2.0 .. 24.0].\n; runway 模式下成对立体跑道灯柱的纵向间距（米）[2.0 .. 24.0]。"},
+    {"runway_height_m", &CruiseTransformConfig::runway_height_m, 0.10f, 1.50f, 2,
+     "Standing vertical height of paired 3D holographic pylons in runway mode (m) [0.10 .. 1.50].\n; runway 模式下成对 3D 全息跑道灯柱的竖直高度（米）[0.10 .. 1.50]。"},
     {"maglev_crossbar_m", &CruiseTransformConfig::maglev_crossbar_m, 2.0f, 32.0f, 1,
      "Longitudinal spacing between crossbars in maglev mode (m) [2.0 .. 32.0].\n; maglev 模式下轨道横杆的纵向间距（米）[2.0 .. 32.0]。"},
     {"origami_max_deg", &CruiseTransformConfig::origami_max_deg, 10.0f, 88.0f, 1,
@@ -140,24 +152,26 @@ constexpr CruiseFloatSetting cruise_ext_floats[] = {
      "Full fold-unfold wave period in origami mode (s) [1.5 .. 30.0].\n; origami 模式折叠波完整周期（秒）[1.5 .. 30.0]。"},
     {"origami_wavelength_m", &CruiseTransformConfig::origami_wavelength_m, 8.0f, 120.0f, 1,
      "Spatial wavelength of the traveling fold cascade in origami mode (m) [8.0 .. 120.0].\n; origami 模式下行进折翼波浪的空间波长（米）[8.0 .. 120.0]。"},
-    {"origami_lift_m", &CruiseTransformConfig::origami_lift_m, 0.0f, 0.50f, 2,
-     "Peak vertical lift at the fold crest in origami mode (m) [0.00 .. 0.50].\n; origami 模式折翼波峰处的最大抬升高度（米）[0.00 .. 0.50]。"},
+    {"origami_lift_m", &CruiseTransformConfig::origami_lift_m, 0.0f, 1.00f, 2,
+     "Peak vertical lift at the fold crest in origami mode (m) [0.00 .. 1.00].\n; origami 模式折翼波峰处的最大抬升高度（米）[0.00 .. 1.00]。"},
     {"breathing_amplitude", &CruiseTransformConfig::breathing_amplitude, 0.05f, 0.65f, 2,
      "Relative width variation amplitude in breathing mode [0.05 .. 0.65].\n; breathing 模式箭头宽度周期变化的相对幅度 [0.05 .. 0.65]。"},
     {"breathing_period_s", &CruiseTransformConfig::breathing_period_s, 1.5f, 30.0f, 1,
      "Full breath cycle period in breathing mode (s) [1.5 .. 30.0].\n; breathing 模式完整呼吸周期（秒）[1.5 .. 30.0]。"},
     {"breathing_wavelength_m", &CruiseTransformConfig::breathing_wavelength_m, 10.0f, 120.0f, 1,
      "Spatial wavelength of the rolling breath swell in breathing mode (m) [10.0 .. 120.0].\n; breathing 模式下行进呼吸光波的空间波长（米）[10.0 .. 120.0]。"},
-    {"breathing_lift_m", &CruiseTransformConfig::breathing_lift_m, 0.0f, 0.50f, 2,
-     "Peak vertical hover lift on inhale in breathing mode (m) [0.00 .. 0.50].\n; breathing 模式吸气波峰时的最大悬浮抬升高度（米）[0.00 .. 0.50]。"},
+    {"breathing_lift_m", &CruiseTransformConfig::breathing_lift_m, 0.0f, 1.00f, 2,
+     "Peak vertical hover lift on inhale in breathing mode (m) [0.00 .. 1.00].\n; breathing 模式吸气波峰时的最大悬浮抬升高度（米）[0.00 .. 1.00]。"},
     {"heartbeat_spacing_m", &CruiseTransformConfig::heartbeat_spacing_m, 12.0f, 120.0f, 1,
      "Distance between traveling pulse peaks in heartbeat mode (m) [12.0 .. 120.0].\n; heartbeat 模式下行进心跳波峰的间距（米）[12.0 .. 120.0]。"},
     {"heartbeat_lateral_m", &CruiseTransformConfig::heartbeat_lateral_m, 0.0f, 1.80f, 2,
      "Peak lateral ECG deflection across the lane in heartbeat mode (m) [0.00 .. 1.80].\n; heartbeat 模式心电脉冲横向摆幅峰值（米）[0.00 .. 1.80]。"},
+    {"heartbeat_height_m", &CruiseTransformConfig::heartbeat_height_m, 0.10f, 1.50f, 2,
+     "Peak 3D vertical spike height of the ECG R-wave in heartbeat mode (m) [0.10 .. 1.50].\n; heartbeat 模式心电 R 波的 3D 竖直尖峰高度（米）[0.10 .. 1.50]。"},
     {"ripple_wavelength_m", &CruiseTransformConfig::ripple_wavelength_m, 6.0f, 80.0f, 1,
      "Crest wavelength in ripple mode (m) [6.0 .. 80.0].\n; ripple 模式下行进波峰的波长（米）[6.0 .. 80.0]。"},
-    {"ripple_height_m", &CruiseTransformConfig::ripple_height_m, 0.02f, 0.50f, 2,
-     "Crest vertical height in ripple mode (m) [0.02 .. 0.50].\n; ripple 模式下行进波峰的垂直高度（米）[0.02 .. 0.50]。"},
+    {"ripple_height_m", &CruiseTransformConfig::ripple_height_m, 0.02f, 1.00f, 2,
+     "Crest vertical height in ripple mode (m) [0.02 .. 1.00].\n; ripple 模式下行进波峰的垂直高度（米）[0.02 .. 1.00]。"},
     {"ripple_spread_m", &CruiseTransformConfig::ripple_spread_m, 0.10f, 2.00f, 2,
      "Maximum lateral spread of expanding outer wake strands in ripple mode (m) [0.10 .. 2.00].\n; ripple 模式外侧扩散涟漪尾迹的最大横向展宽（米）[0.10 .. 2.00]。"},
 };
@@ -379,6 +393,10 @@ void clamp_hud_config(HudConfig& cfg) {
 
     cfg.driving_line.audio_cruise_pattern_intensity =
         std::clamp(cfg.driving_line.audio_cruise_pattern_intensity, 0.0f, 4.0f);
+    cfg.driving_line.audio_3d_intensity =
+        std::clamp(cfg.driving_line.audio_3d_intensity, 0.0f, 4.0f);
+    cfg.driving_line.normal_arrow_3d =
+        std::clamp(cfg.driving_line.normal_arrow_3d, 0.0f, 2.0f);
 
     auto& ct = cfg.driving_line.anti_fatigue.cruise_transform;
     ct.hold_min_s = std::clamp(ct.hold_min_s, 0.1f, 600.0f);
@@ -558,6 +576,13 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "; Non-arrow cruise pattern audio deformation, halo and flash multiplier [0.0 .. 4.0] (1.0 = default).\n"
         << "; 非箭头巡航图案的音频形变、光晕与闪光响应倍率 [0.0 .. 4.0]（1.0 为默认值）。\n"
         << "audio_cruise_pattern_intensity = " << clamped.driving_line.audio_cruise_pattern_intensity << "\n"
+        << "; Audio-reactive 3D extrusion thickness and pylon height surge multiplier [0.0 .. 4.0] (1.0 = default).\n"
+        << "; 音频低音驱动 3D 立体厚度与灯柱高度膨胀的响应倍率 [0.0 .. 4.0]（1.0 为默认值）。\n"
+        << "audio_3d_intensity = " << clamped.driving_line.audio_3d_intensity << "\n"
+        << "; 3D bevel depth on normal non-cruise navigation arrows [0.00 .. 2.00] (0 = flat 2D, 0.35 = subtle 3D).\n"
+        << "; 普通非巡航导航箭头的 3D 立体倒角厚度 [0.00 .. 2.00]（0 = 平面 2D，0.35 = 轻度 3D 立体）。\n"
+        << "normal_arrow_3d = " << std::setprecision(2) << clamped.driving_line.normal_arrow_3d << "\n"
+        << std::setprecision(3)
         << "; Forward pulse speed offset above truck speed (world speed = truck_speed + this), in m/s.\n"
         << "; 相对于行驶中卡车的光斑前进速度偏移（世界速度 = 车速 + 此值），单位为米/秒。\n"
         << "audio_wave_speed_mps = " << clamped.driving_line.audio_wave_speed_mps << "\n"
@@ -654,12 +679,14 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
         (1ull << 30) | (1ull << 31) | (1ull << 32) | (1ull << 33) | (1ull << 34) |
         (1ull << 35) | (1ull << 36) | (1ull << 37);
     constexpr std::uint32_t kAllMediaKeysMask = (1u << 15) - 1u;
-    constexpr std::uint32_t kAllCtExtKeysMask = (1u << std::size(cruise_ext_floats)) - 1u;
+    constexpr std::uint64_t kAllCtExtKeysMask = (1ull << std::size(cruise_ext_floats)) - 1ull;
     std::uint64_t seen_keys = 0;
     std::uint32_t seen_media_keys = 0;
-    std::uint32_t seen_ct_ext_keys = 0;
+    std::uint64_t seen_ct_ext_keys = 0;
     std::uint8_t seen_cycle_keys = 0;
     bool seen_cruise_pattern_audio = false;
+    bool seen_audio_3d = false;
+    bool seen_normal_arrow_3d = false;
     bool seen_level_horizon = false;
 
     bool has_primary = false;
@@ -801,6 +828,10 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
         if (section == "cruise_transform") {
             cfg.driving_line.audio_cruise_pattern_intensity =
         std::clamp(cfg.driving_line.audio_cruise_pattern_intensity, 0.0f, 4.0f);
+    cfg.driving_line.audio_3d_intensity =
+        std::clamp(cfg.driving_line.audio_3d_intensity, 0.0f, 4.0f);
+    cfg.driving_line.normal_arrow_3d =
+        std::clamp(cfg.driving_line.normal_arrow_3d, 0.0f, 2.0f);
 
     auto& ct = cfg.driving_line.anti_fatigue.cruise_transform;
             constexpr std::size_t kCtBase = 38 + fatigue_key_count;
@@ -873,7 +904,7 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
                 bool matched_ext = false;
                 for (std::size_t idx = 0; idx < std::size(cruise_ext_floats); ++idx) {
                     if (key == cruise_ext_floats[idx].key) {
-                        seen_ct_ext_keys |= 1u << idx;
+                        seen_ct_ext_keys |= 1ull << idx;
                         parse_ct_value(ct.*cruise_ext_floats[idx].value);
                         matched_ext = true;
                         break;
@@ -962,6 +993,18 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
             if (parse_float_strict(val, intensity) && std::isfinite(intensity) && intensity >= 0.0f)
                 cfg.driving_line.audio_cruise_pattern_intensity = intensity;
             else problems << " invalid intensity for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.audio_3d_intensity") {
+            seen_audio_3d = true;
+            float intensity;
+            if (parse_float_strict(val, intensity) && std::isfinite(intensity) && intensity >= 0.0f)
+                cfg.driving_line.audio_3d_intensity = intensity;
+            else problems << " invalid intensity for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.normal_arrow_3d") {
+            seen_normal_arrow_3d = true;
+            float depth;
+            if (parse_float_strict(val, depth) && std::isfinite(depth) && depth >= 0.0f)
+                cfg.driving_line.normal_arrow_3d = depth;
+            else problems << " invalid 3d depth for '" << id << "': '" << val << "';";
         } else if (id == "driving_line.audio_pulse_length_m") {
             seen_keys |= 1ull << 32;
             float length;
@@ -1119,7 +1162,7 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     if (has_missing_keys) {
         *has_missing_keys = (seen_keys != kAllKnownKeysMask) || (seen_media_keys != kAllMediaKeysMask) ||
                             (seen_ct_ext_keys != kAllCtExtKeysMask) || seen_cycle_keys != 0x3f ||
-                            !seen_cruise_pattern_audio || !seen_level_horizon;
+                            !seen_cruise_pattern_audio || !seen_audio_3d || !seen_normal_arrow_3d || !seen_level_horizon;
     }
     if (report) {
         const std::string p = problems.str();

@@ -35,6 +35,8 @@ struct PosePiece {
     float width_scale = 1.0f;
     float length_scale = 1.0f;
     float roll_rad = 0.0f;
+    float pitch_rad = 0.0f;
+    float thickness_m = 0.0f;
     float brightness = 1.0f;
     float audio_distance_m = -1.0f; // < 0 uses segment center_distance_m
     float audio_glow_weight = 1.0f;
@@ -43,6 +45,9 @@ struct PosePiece {
     bool use_endpoints = false;
     bool hinge_inner = false;
     bool crossbar = false;
+    bool tilted_rung = false;
+    bool extruded_bar = false;
+    bool ground_tether = false;
     // Condense entry/collapse gate interpolation (0 = none, (0,1) = lerp to gate_steps ahead).
     float condense_gate_lerp = 0.0f;
     std::size_t condense_gate_steps = 0;
