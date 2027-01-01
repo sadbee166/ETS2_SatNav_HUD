@@ -20,6 +20,7 @@
 #include "plugin/engine.hpp"
 #include "plugin/log.hpp"
 #include "audio_capture.hpp"
+#include "navigation_load.hpp"
 #include "satnav_world_lines.hpp"
 #include "route/anti_fatigue.hpp"
 #include "route/audio_wave.hpp"
@@ -83,8 +84,8 @@ private:
 };
 
 NavigationReader navigation;
-satnav::MapGraph map;
-std::optional<satnav::RouteMatcher> route_matcher;
+std::unique_ptr<satnav::NavigationData> navigation_data;
+std::unique_ptr<satnav::NavigationLoad> navigation_load;
 std::vector<satnav::NodeId> route;
 std::vector<satnav::Point> previous_path;
 satnav::RibbonSmoother ribbon_smoother;
@@ -129,14 +130,12 @@ ULONGLONG last_hud_hotkey_repeat = 0;
 ULONGLONG last_hud_nudge_ms = 0;
 bool hud_ready = false;
 bool gpu_line_ready = false;
-std::optional<hud::Minimap> minimap;
 
 void apply_hud_config() {
     windscreen_hud.set_mount(hud_config.to_mount());
     windscreen_hud.set_palette(hud_config.palette);
     windscreen_hud.set_visibility(hud_config.visibility);
     windscreen_hud.set_media_config(hud_config.media, hud_config.scale);
-    if (minimap) windscreen_hud.set_minimap(&*minimap);
     windscreen_hud.set_enabled(hud_ready && driving && hud_config.enabled);
 }
 #endif
@@ -366,7 +365,25 @@ rto::world::PieceShape to_world_shape(satnav::SegmentShape shape) {
     }
 }
 
+void poll_navigation_load() {
+    if (navigation_data || !navigation_load) return;
+    try {
+        navigation_data = navigation_load->poll();
+    } catch (const std::exception& error) {
+        rto::log::error("Navigation load failed: " + std::string(error.what()), true);
+        return;
+    }
+    if (!navigation_data) return;
+    rto::log::info("Loaded " + std::to_string(navigation_data->graph.lane_count()) +
+                   " directed lanes in " + std::to_string(navigation_data->graph_load_time.count()) +
+                   " ms; navigation preparation " + std::to_string(navigation_data->prepare_time.count()) + " ms", true);
+#ifdef SATNAV_ENABLE_HUD
+    if (hud_ready) windscreen_hud.set_minimap(&navigation_data->minimap);
+#endif
+}
+
 void update_trace() {
+    if (!navigation_data) return;
     if (!driving || !truck || !has_navigation) {
         previous_path.clear();
         ribbon_smoother.reset();
@@ -406,7 +423,7 @@ void update_trace() {
     const auto& line = hud_config.driving_line;
     const float kick = audio_capture.consume_peak();
     if (line.audio_reactive) trace_wave.advance(dt, kick, line.audio_wave_speed_mps, horizon + 60.0f);
-    auto path = route_matcher->build_trace(route, *truck, horizon, previous_path, &changes, line, &route_info);
+    auto path = navigation_data->matcher.build_trace(route, *truck, horizon, previous_path, &changes, line, &route_info);
     if (now - last_diagnostic >= 2500) {
         last_diagnostic = now;
         rto::log::info("SatNav nodes=" + std::to_string(route.size()) +
@@ -565,6 +582,7 @@ SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_conte
 #endif
         break;
     case SCS_TELEMETRY_EVENT_frame_end:
+        poll_navigation_load();
         if (driving) poll_hud_config(GetTickCount64());
         update_trace();
 #ifdef SATNAV_ENABLE_HUD
@@ -573,7 +591,7 @@ SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_conte
             if (hud_ready) poll_hud_hotkeys(now);
             if (hud_ready && hud_config.enabled) {
                 auto telemetry = hud_collector.snapshot();
-                if (truck && hud_config.visibility.show_map) {
+                if (navigation_data && truck && hud_config.visibility.show_map) {
                     telemetry.gpu_minimap.valid = true;
                     telemetry.gpu_minimap.truck_x = truck->position.x;
                     telemetry.gpu_minimap.truck_z = truck->position.z;
@@ -604,22 +622,12 @@ SCSAPI_VOID event_callback(const scs_event_t event, const void*, const scs_conte
 } // namespace
 
 SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_init_params_t* params) {
+    const auto init_begin = std::chrono::steady_clock::now();
     if (version != SCS_TELEMETRY_VERSION_1_01) return SCS_RESULT_unsupported;
     const auto* api = static_cast<const scs_telemetry_init_params_v101_t*>(params);
     game_log = api->common.log;
     rto::log::init(documents() / "ets2_satnav.log", &log_bridge);
     rto::log::info("ETS2 SatNav driving trace starting", true);
-    try {
-        map = satnav::MapGraph::load(cache_path());
-        route_matcher.emplace(map);
-#ifdef SATNAV_ENABLE_HUD
-        minimap.emplace(map);
-#endif
-        rto::log::info("Loaded " + std::to_string(map.lane_count()) + " directed lanes", true);
-    } catch (const std::exception& error) {
-        rto::log::error(error.what(), true);
-        return SCS_RESULT_generic_error;
-    }
     if (api->register_for_event(SCS_TELEMETRY_EVENT_started, event_callback, nullptr) != SCS_RESULT_ok ||
         api->register_for_event(SCS_TELEMETRY_EVENT_paused, event_callback, nullptr) != SCS_RESULT_ok ||
         api->register_for_event(SCS_TELEMETRY_EVENT_frame_end, event_callback, nullptr) != SCS_RESULT_ok ||
@@ -652,6 +660,15 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
         return SCS_RESULT_generic_error;
     }
 #endif
+    // All mandatory registration has succeeded. Start map preparation while
+    // resolving engine functions, and publish it only from frame-end.
+    // 必需的遥测注册已完成；引擎函数解析期间后台准备地图，仅在帧结束时交付。
+    std::unique_ptr<satnav::NavigationLoad> pending_navigation;
+    try {
+        pending_navigation = std::make_unique<satnav::NavigationLoad>(cache_path());
+    } catch (const std::exception& error) {
+        rto::log::error("Could not start navigation load: " + std::string(error.what()), true);
+    }
     rto::engine::Functions functions;
     const auto resolution = rto::engine::resolve(&functions);
     rto::log::info(resolution.report, true);
@@ -659,6 +676,7 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
     hooks_initialized = MH_Initialize() == MH_OK;
     if (!hooks_initialized) {
         rto::log::error("Could not initialise MinHook", true);
+        navigation_load = std::move(pending_navigation);
         return SCS_RESULT_ok;
     }
 
@@ -679,7 +697,6 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
     windscreen_hud.set_palette(hud_config.palette);
     windscreen_hud.set_visibility(hud_config.visibility);
     windscreen_hud.set_media_config(hud_config.media, hud_config.scale);
-    if (minimap) windscreen_hud.set_minimap(&*minimap);
 
     windscreen_hud.set_logger([](const char* msg) { rto::log::info(msg); });
     if (!hud_collector.register_channels(api, /*register_shared_channels=*/false)) {
@@ -693,22 +710,26 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version, const scs_telemetry_in
 #endif
     apply_render_mode();
     apply_audio_config();
+    navigation_load = std::move(pending_navigation);
+    const auto init_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - init_begin).count();
+    rto::log::info("SDK initialization complete in " + std::to_string(init_ms) + " ms", true);
     return SCS_RESULT_ok;
 }
 
 SCSAPI_VOID scs_telemetry_shutdown() {
     driving = false;
-    route_matcher.reset();
+    navigation_load.reset();
     audio_capture.stop();
     trace_wave.reset();
     anti_fatigue.reset();
 #ifdef SATNAV_ENABLE_HUD
     flush_hud_config();
     windscreen_hud.shutdown();
-    minimap.reset();
     hud_ready = false;
     gpu_line_ready = false;
 #endif
+    navigation_data.reset();
     rto::world::release_models();
     if (rto::world::uninstall() && hooks_initialized) MH_Uninitialize();
     rto::log::shutdown();

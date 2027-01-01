@@ -49,7 +49,7 @@ public:
     void on_before_resize();
 
     // Registers the static Minimap road geometry for GPU rendering (uploaded once).
-    void set_minimap(const Minimap* minimap);
+    void set_minimap(const Minimap* minimap, void (*logger)(const char*) = nullptr);
 
     // Renders the HUD onto `backbuffer_rtv` (with viewport `width` x `height`)
     // at the projected 3D windscreen quad. When `ui_coverage_rtv` is provided,
@@ -100,6 +100,7 @@ public:
     ID3D11Device* device() const { return device_.Get(); }
 
 private:
+    void upload_pending_minimap();
     bool create_offscreen_target(std::string* error);
     bool ensure_media_offscreen_target(int width, int height);
     void upload_cover_art_if_needed(const MediaPanelState& media);
@@ -160,6 +161,7 @@ private:
     HudFonts fonts_{};
     Dx11MinimapRenderer minimap_renderer_;
     const Minimap* pending_minimap_ = nullptr;
+    void (*minimap_logger_)(const char*) = nullptr;
 };
 
 } // namespace hud

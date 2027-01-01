@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 
 namespace hud {
@@ -395,9 +396,7 @@ bool Dx11WindscreenRenderer::init(ID3D11Device* device, ID3D11DeviceContext* con
 
     ImGui::SetCurrentContext(prev_ctx);
     minimap_renderer_.init(device_.Get(), context_.Get(), error);
-    if (pending_minimap_) {
-        minimap_renderer_.upload_static_roads(*pending_minimap_);
-    }
+    if (pending_minimap_) upload_pending_minimap();
     initialized_ = true;
     return true;
 }
@@ -452,10 +451,22 @@ void Dx11WindscreenRenderer::on_before_resize() {
     cached_backbuffer_.Reset();
 }
 
-void Dx11WindscreenRenderer::set_minimap(const Minimap* minimap) {
+void Dx11WindscreenRenderer::set_minimap(const Minimap* minimap, void (*logger)(const char*)) {
+    minimap_logger_ = logger;
+    if (pending_minimap_ == minimap) return;
     pending_minimap_ = minimap;
-    if (initialized_ && minimap) {
-        minimap_renderer_.upload_static_roads(*minimap);
+    if (initialized_ && minimap) upload_pending_minimap();
+}
+
+void Dx11WindscreenRenderer::upload_pending_minimap() {
+    const auto begin = std::chrono::steady_clock::now();
+    const bool uploaded = minimap_renderer_.upload_static_roads(*pending_minimap_);
+    if (minimap_logger_) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - begin).count();
+        const std::string message = std::string(uploaded ? "Minimap road upload completed in " : "Minimap road upload failed after ") +
+                                    std::to_string(elapsed) + " ms";
+        minimap_logger_(message.c_str());
     }
 }
 

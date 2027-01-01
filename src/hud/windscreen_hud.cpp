@@ -672,6 +672,7 @@ void WindscreenHud::shutdown() {
         g_present_camera_reader.close();
         g_world_renderer.shutdown();
         g_renderer.shutdown();
+        g_renderer.set_minimap(nullptr);
     }
     if (g_dlss_module) {
         FreeLibrary(g_dlss_module);
@@ -745,7 +746,7 @@ void WindscreenHud::set_audio_spectrum(const AudioSpectrumSnapshot& spectrum) {
 
 void WindscreenHud::set_minimap(const Minimap* minimap) {
     std::lock_guard lock(g_render_mutex);
-    g_renderer.set_minimap(minimap);
+    g_renderer.set_minimap(minimap, g_logger);
 }
 
 bool WindscreenHud::set_driving_line_enabled(bool enabled) {

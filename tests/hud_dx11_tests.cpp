@@ -538,7 +538,18 @@ int main(int argc, char** argv) try {
         graph.add({1, 2, {{-40.0f, 0.0f, 0.0f}, {40.0f, 0.0f, -80.0f}}, true});
         graph.add({2, 3, {{0.0f, 0.0f, 20.0f}, {0.0f, 0.0f, -90.0f}}, true});
         hud::Minimap minimap(graph);
-        renderer.set_minimap(&minimap);
+        static int road_uploads = 0;
+        const auto count_upload = [](const char*) { ++road_uploads; };
+        renderer.set_minimap(&minimap, count_upload);
+        renderer.set_minimap(&minimap, count_upload);
+        check(road_uploads == 1, "Reapplying the same minimap must not upload the roads again");
+
+        hud::Dx11WindscreenRenderer deferred_renderer;
+        deferred_renderer.set_minimap(&minimap, count_upload);
+        check(road_uploads == 1, "Minimap attached before renderer initialization must defer its upload");
+        check(deferred_renderer.init(device.Get(), context.Get(), &error), "Initialize renderer with pending minimap");
+        check(road_uploads == 2, "Pending minimap must upload once during renderer initialization");
+        deferred_renderer.shutdown();
 
         auto map_state = state;
         map_state.minimap.reset();
