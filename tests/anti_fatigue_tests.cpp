@@ -890,6 +890,99 @@ int main() {
         require(round1 == kAllCruiseTransformModes, "shuffled cycle visits all 13 modes once per round");
     }
 
+    // 14. Non-arrow cruise patterns produce strong, seamless audio responses within lift_ceiling_m.
+    {
+        const CruiseTransformConfig ct;
+        const auto base = straight(80.0f);
+        TraceWave wave;
+        // Spawn a full-strength beat and advance it to ~40 m ahead (10 m emitter + 30 m travel).
+        wave.advance(0.016f, 1.0f, 50.0f);
+        wave.advance(0.60f, 0.0f, 50.0f);
+        std::array<WaveSpot, TraceWave::max_active_spots> spots{};
+        const std::size_t spot_count = wave.copy_active_spots(spots.data(), spots.size());
+        require(spot_count == 1 && near(spots[0].distance_m, 40.8f, 1.0f),
+                "test bass spot is positioned near 40 m");
+
+        AudioPulseContext audio{};
+        audio.wave = &wave;
+        audio.spots = spots.data();
+        audio.spot_count = spot_count;
+        audio.pulse_length_m = 6.0f;
+        audio.falloff_distance_m = 250.0f;
+        audio.intensity = 1.0f;
+        audio.glow_intensity = 1.0f;
+        audio.lift_intensity = 1.5f;
+        audio.pattern_intensity = 1.0f;
+
+        AudioPulseContext audio_zero = audio;
+        audio_zero.pattern_intensity = 0.0f;
+
+        auto eval_all = [&](CruiseTransformMode mode, const AudioPulseContext* a) {
+            std::vector<Segment> out;
+            for (std::size_t i = 0; i < base.size(); ++i) {
+                const StationEvalContext ctx{static_cast<std::int64_t>(i), 1.0f,
+                                             base[i].center_distance_m, 1.25, 1.0f, a};
+                emit_station_pose(evaluate_mode_pose(mode, ctx, ct), base, i, 1.0f, ct, out);
+            }
+            return out;
+        };
+
+        // Discrete/symbol modes carry non-zero lift, strong glow & width weights; runway stretches on beat.
+        for (const auto mode : {CruiseTransformMode::morse, CruiseTransformMode::constellation, CruiseTransformMode::runway}) {
+            const auto segs = eval_all(mode, &audio);
+            require(!segs.empty(), "non-arrow mode emits segments");
+            for (const auto& s : segs) {
+                require(s.audio_glow_weight >= 1.5f && s.audio_width_weight >= 0.9f && s.audio_lift_weight >= 0.8f,
+                        "morse/constellation/runway carry strong glow, width, and lift audio weights");
+            }
+        }
+        {
+            const auto r_silent = eval_all(CruiseTransformMode::runway, nullptr);
+            const auto r_audio = eval_all(CruiseTransformMode::runway, &audio);
+            float max_len_delta = 0.0f;
+            for (std::size_t i = 0; i < r_audio.size() && i < r_silent.size(); ++i)
+                max_len_delta = std::max(max_len_delta, r_audio[i].length_scale - r_silent[i].length_scale);
+            require(max_len_delta > 0.15f, "runway strobes stretch along-track on bass hits");
+        }
+
+        // Continuous strand modes deform seamlessly on bass hits and respect lift_ceiling_m.
+        for (const auto mode : {CruiseTransformMode::double_helix, CruiseTransformMode::maglev,
+                                CruiseTransformMode::heartbeat, CruiseTransformMode::ripple}) {
+            const auto silent = eval_all(mode, nullptr);
+            const auto zero_pat = eval_all(mode, &audio_zero);
+            const auto loud = eval_all(mode, &audio);
+            require(silent.size() == zero_pat.size(), "pattern_intensity=0 matches silent geometry count");
+            float max_y_diff = 0.0f;
+            float max_x_diff = 0.0f;
+            for (const auto& s : loud) {
+                require(s.start.y <= ct.lift_ceiling_m + 1e-4f && s.end.y <= ct.lift_ceiling_m + 1e-4f,
+                        "continuous mode audio lift stays within lift_ceiling_m");
+                require(s.extra_lift_m <= ct.lift_ceiling_m + 1e-4f,
+                        "aux piece lift stays within lift_ceiling_m");
+            }
+            for (std::size_t i = 0; i < std::min(silent.size(), loud.size()); ++i) {
+                max_y_diff = std::max(max_y_diff, std::abs(loud[i].start.y - silent[i].start.y));
+                max_x_diff = std::max(max_x_diff, std::abs(loud[i].start.x - silent[i].start.x));
+            }
+            require(max_y_diff > 0.05f, "continuous non-arrow mode lifts visibly on bass pulse");
+            if (mode == CruiseTransformMode::double_helix || mode == CruiseTransformMode::ripple) {
+                require(max_x_diff > 0.10f, "double_helix and ripple expand laterally on bass pulse");
+            }
+
+            // Verify adjacent continuous strand segments at stations 39 and 40 share exact 3D endpoints.
+            const StationEvalContext c39{39, 1.0f, base[39].center_distance_m, 1.25, 1.0f, &audio};
+            const StationEvalContext c40{40, 1.0f, base[40].center_distance_m, 1.25, 1.0f, &audio};
+            std::vector<Segment> s39, s40;
+            emit_station_pose(evaluate_mode_pose(mode, c39, ct), base, 39, 1.0f, ct, s39);
+            emit_station_pose(evaluate_mode_pose(mode, c40, ct), base, 40, 1.0f, ct, s40);
+            require(!s39.empty() && !s40.empty(), "adjacent stations emit continuous strand");
+            require(near(s39[0].end.x, s40[0].start.x, 1e-4f) &&
+                    near(s39[0].end.y, s40[0].start.y, 1e-4f) &&
+                    near(s39[0].end.z, s40[0].start.z, 1e-4f),
+                    "adjacent continuous strand stations share exact 3D endpoints across bass wave");
+        }
+    }
+
     std::cout << "Anti-fatigue and cruise transform tests passed\n";
     return 0;
 }

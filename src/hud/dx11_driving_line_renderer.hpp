@@ -51,6 +51,7 @@ struct DrivingLineFrame {
     float audio_glow_intensity = 1.0f;
     float audio_lift_intensity = 1.0f;
     float audio_thread_intensity = 1.0f;
+    float audio_cruise_pattern_intensity = 1.0f;
 };
 
 // Packs CPU route segments into GPU instances (zero wave math or quaternion transforms on CPU).

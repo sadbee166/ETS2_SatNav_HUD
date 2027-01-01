@@ -250,15 +250,15 @@ int main() {
         require(comet_p.aux.active && comet_p.aux.shape == SegmentShape::stroke && comet_p.aux.brightness > 0.1f,
                 "comet draws secondary trailing tail behind active bass pulse");
 
-        // Double helix: widens locally by up to 15% without resetting phase.
+        // Double helix: widens locally by up to 55% (at pattern_intensity=1) without resetting phase.
         StationEvalContext helix_silent{42, 1.0f, 42.6f, 3.0, 1.0f, nullptr};
         StationEvalContext helix_pulsed = helix_silent;
         helix_pulsed.audio = &active_audio;
         const StationPose h0 = evaluate_mode_pose(CruiseTransformMode::double_helix, helix_silent, ct);
         const StationPose h1 = evaluate_mode_pose(CruiseTransformMode::double_helix, helix_pulsed, ct);
-        require(std::abs(h1.left.lateral_m) >= std::abs(h0.left.lateral_m) &&
-                std::abs(h1.left.lateral_m) <= std::abs(h0.left.lateral_m) * 1.16f + 1e-4f,
-                "double_helix widens locally by up to 15% on bass pulse");
+        require(std::abs(h1.left.lateral_m) > std::abs(h0.left.lateral_m) &&
+                std::abs(h1.left.lateral_m) <= std::abs(h0.left.lateral_m) * 1.56f + 1e-4f,
+                "double_helix widens locally by up to 55% on bass pulse");
 
         // Origami: tightens fold within origami_max_deg on bass pulse.
         StationEvalContext ori_silent{42, 1.0f, 42.6f, 0.0, 1.0f, nullptr};
@@ -283,8 +283,10 @@ int main() {
         const StationPose r0 = evaluate_mode_pose(CruiseTransformMode::runway, {0, 1.0f, 10.0f, 1.0, 1.0f, &active_audio}, ct);
         const StationPose m0 = evaluate_mode_pose(CruiseTransformMode::maglev, {0, 1.0f, 10.0f, 1.0, 1.0f, &active_audio}, ct);
         const StationPose blended = blend_station_pose(r0, m0, 0.5f);
-        require(blended.left.active && blended.left.audio_glow_weight > 0.9f &&
-                blended.left.audio_glow_weight <= 1.3f,
+        const float lo_w = std::min(r0.left.audio_glow_weight, m0.left.audio_glow_weight);
+        const float hi_w = std::max(r0.left.audio_glow_weight, m0.left.audio_glow_weight);
+        require(blended.left.active && blended.left.audio_glow_weight >= lo_w - 1e-4f &&
+                blended.left.audio_glow_weight <= hi_w + 1e-4f,
                 "blended audio glow weight neither doubles nor vanishes mid-switch");
     }
 }

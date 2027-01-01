@@ -377,6 +377,9 @@ void clamp_hud_config(HudConfig& cfg) {
     cfg.media.visualizer_sensitivity = std::clamp(cfg.media.visualizer_sensitivity, 0.20f, 4.00f);
     cfg.media.visualizer_decay = std::clamp(cfg.media.visualizer_decay, 0.10f, 0.98f);
 
+    cfg.driving_line.audio_cruise_pattern_intensity =
+        std::clamp(cfg.driving_line.audio_cruise_pattern_intensity, 0.0f, 4.0f);
+
     auto& ct = cfg.driving_line.anti_fatigue.cruise_transform;
     ct.hold_min_s = std::clamp(ct.hold_min_s, 0.1f, 600.0f);
     ct.hold_max_s = std::clamp(ct.hold_max_s, ct.hold_min_s, 600.0f);
@@ -549,6 +552,9 @@ std::string format_hud_config(const HudConfig& cfg) {
         << "; Center thread shimmer multiplier (0 = off, 1.0 = default).\n"
         << "; 中心细线闪烁强度倍率（0 = 关闭，1.0 为默认值）。\n"
         << "audio_thread_intensity = " << clamped.driving_line.audio_thread_intensity << "\n"
+        << "; Non-arrow cruise pattern audio deformation, halo and flash multiplier [0.0 .. 4.0] (1.0 = default).\n"
+        << "; 非箭头巡航图案的音频形变、光晕与闪光响应倍率 [0.0 .. 4.0]（1.0 为默认值）。\n"
+        << "audio_cruise_pattern_intensity = " << clamped.driving_line.audio_cruise_pattern_intensity << "\n"
         << "; Forward pulse speed offset above truck speed (world speed = truck_speed + this), in m/s.\n"
         << "; 相对于行驶中卡车的光斑前进速度偏移（世界速度 = 车速 + 此值），单位为米/秒。\n"
         << "audio_wave_speed_mps = " << clamped.driving_line.audio_wave_speed_mps << "\n"
@@ -650,6 +656,7 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     std::uint32_t seen_media_keys = 0;
     std::uint32_t seen_ct_ext_keys = 0;
     std::uint8_t seen_cycle_keys = 0;
+    bool seen_cruise_pattern_audio = false;
 
     bool has_primary = false;
     bool has_primary_dim = false;
@@ -788,7 +795,10 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
         }
 
         if (section == "cruise_transform") {
-            auto& ct = cfg.driving_line.anti_fatigue.cruise_transform;
+            cfg.driving_line.audio_cruise_pattern_intensity =
+        std::clamp(cfg.driving_line.audio_cruise_pattern_intensity, 0.0f, 4.0f);
+
+    auto& ct = cfg.driving_line.anti_fatigue.cruise_transform;
             constexpr std::size_t kCtBase = 38 + fatigue_key_count;
             auto parse_ct_value = [&](float& target) {
                 float value = 0.0f;
@@ -942,6 +952,12 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
             if (parse_float_strict(val, intensity) && std::isfinite(intensity) && intensity >= 0.0f)
                 cfg.driving_line.audio_thread_intensity = intensity;
             else problems << " invalid intensity for '" << id << "': '" << val << "';";
+        } else if (id == "driving_line.audio_cruise_pattern_intensity") {
+            seen_cruise_pattern_audio = true;
+            float intensity;
+            if (parse_float_strict(val, intensity) && std::isfinite(intensity) && intensity >= 0.0f)
+                cfg.driving_line.audio_cruise_pattern_intensity = intensity;
+            else problems << " invalid intensity for '" << id << "': '" << val << "';";
         } else if (id == "driving_line.audio_pulse_length_m") {
             seen_keys |= 1ull << 32;
             float length;
@@ -1094,7 +1110,8 @@ HudConfig parse_hud_config_impl(std::string_view text, std::string* report, bool
     clamp_hud_config(cfg);
     if (has_missing_keys) {
         *has_missing_keys = (seen_keys != kAllKnownKeysMask) || (seen_media_keys != kAllMediaKeysMask) ||
-                            (seen_ct_ext_keys != kAllCtExtKeysMask) || seen_cycle_keys != 0x3f;
+                            (seen_ct_ext_keys != kAllCtExtKeysMask) || seen_cycle_keys != 0x3f ||
+                            !seen_cruise_pattern_audio;
     }
     if (report) {
         const std::string p = problems.str();

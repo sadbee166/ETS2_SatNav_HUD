@@ -180,6 +180,7 @@ struct DrivingLine {
     float audio_glow_intensity = 1.0f;
     float audio_lift_intensity = 1.0f;
     float audio_thread_intensity = 1.0f;
+    float audio_cruise_pattern_intensity = 1.0f;
     float audio_wave_speed_mps = 45.0f;
     float audio_pulse_length_m = 6.0f;
     float audio_falloff_distance_m = 250.0f;

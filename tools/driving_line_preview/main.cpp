@@ -112,6 +112,7 @@ struct Preview {
         pulse.intensity = line.audio_intensity;
         pulse.glow_intensity = line.audio_glow_intensity;
         pulse.lift_intensity = line.audio_lift_intensity;
+        pulse.pattern_intensity = line.audio_cruise_pattern_intensity;
         controller.process(segments, input, line.anti_fatigue, first, line.arrow_interval_m,
                            line.audio_reactive && line.audio_intensity > 0 ? &pulse : nullptr);
         return hud::build_gpu_driving_line_frame(segments, wave, line);

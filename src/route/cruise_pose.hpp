@@ -19,6 +19,7 @@ struct AudioPulseContext {
     float intensity = 1.0f;
     float glow_intensity = 1.0f;
     float lift_intensity = 1.0f;
+    float pattern_intensity = 1.0f;
 };
 
 struct PosePiece {

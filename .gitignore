@@ -3,9 +3,9 @@
 /tools/MapPrep/bin/
 /tools/MapPrep/obj/
 __pycache__/
-/PLAN.md
-/*_PLAN.md
-/*_HANDOFF.md
-/ETS2LA_REFERENCE.md
-/REPO_STRUCTURE.md
-AGENTS.md
+*.md
+!/CHANGELOG.md
+!/DEPLOYMENT.md
+!/README.md
+!/README.zh-CN.md
+!/安装.md

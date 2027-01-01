@@ -47,6 +47,14 @@ float sample_audio_intensity(const AudioPulseContext* audio, float distance_m) {
         .intensity;
 }
 
+float audio_pattern_scale(const AudioPulseContext* audio) {
+    return audio ? std::max(0.0f, audio->pattern_intensity) : 0.0f;
+}
+
+float audio_lift_scale(const AudioPulseContext* audio) {
+    return audio ? std::max(0.0f, audio->lift_intensity) * std::max(0.0f, audio->pattern_intensity) : 0.0f;
+}
+
 struct HeartbeatSample {
     float lateral_m = 0.0f;
     float lift_m = 0.025f;
@@ -527,13 +535,15 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
                 pose.center.brightness = lerp_f(0.95f, 0.08f, frac);
                 pose.center.start_lift_m = 0.025f * std::clamp(1.0f - frac - half_cell, 0.0f, 1.0f);
                 pose.center.end_lift_m = 0.025f * std::clamp(1.0f - frac + half_cell, 0.0f, 1.0f);
-                pose.center.audio_glow_weight = 0.9f * (1.0f - 0.5f * frac);
-                pose.center.audio_lift_weight = 0.25f * (1.0f - frac);
+                pose.center.audio_glow_weight = 1.35f * (1.0f - 0.35f * frac);
+                pose.center.audio_lift_weight = 0.55f * (1.0f - frac);
+                pose.center.audio_width_weight = 0.95f * (1.0f - 0.35f * frac);
             }
         }
 
         // Passing bass pulse draws a second short tapering tail behind its peak.
-        if (ctx.audio && ctx.audio->spots && ctx.audio->spot_count > 0 && ctx.audio->intensity > 0.0f) {
+        const float pat = audio_pattern_scale(ctx.audio);
+        if (ctx.audio && ctx.audio->spots && ctx.audio->spot_count > 0 && ctx.audio->intensity > 0.0f && pat > 0.0f) {
             const float audio_tail_len = std::max(2.0f, tail_len * 0.65f);
             float best_env = 0.0f;
             for (std::size_t s = 0; s < ctx.audio->spot_count; ++s) {
@@ -545,20 +555,22 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
                     ? std::exp(-travelled / ctx.audio->falloff_distance_m)
                     : 1.0f;
                 const float taper = 1.0f - delta / audio_tail_len;
-                const float env = ctx.audio->spots[s].strength * falloff * taper * taper * ctx.audio->intensity;
+                const float env = ctx.audio->spots[s].strength * falloff * taper * taper * ctx.audio->intensity * pat;
                 best_env = std::max(best_env, env);
             }
             if (best_env > 0.02f) {
                 const float clamped = std::clamp(best_env, 0.0f, 1.0f);
+                const float aux_lift = std::min((0.08f * audio_lift_scale(ctx.audio) + 0.02f) * clamped, ceiling);
                 pose.aux.active = true;
                 pose.aux.shape = SegmentShape::stroke;
                 pose.aux.use_endpoints = true;
-                pose.aux.width_scale = lerp_f(0.10f, 0.36f, clamped);
-                pose.aux.brightness = 1.15f * clamped;
-                pose.aux.start_lift_m = 0.045f * clamped;
-                pose.aux.end_lift_m = 0.045f * clamped;
-                pose.aux.audio_glow_weight = 0.5f;
+                pose.aux.width_scale = lerp_f(0.16f, 0.52f, clamped);
+                pose.aux.brightness = 1.45f * clamped;
+                pose.aux.start_lift_m = aux_lift;
+                pose.aux.end_lift_m = aux_lift;
+                pose.aux.audio_glow_weight = 1.25f;
                 pose.aux.audio_lift_weight = 0.0f;
+                pose.aux.audio_width_weight = 0.85f;
             }
         }
         break;
@@ -577,9 +589,9 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
             pose.center.brightness = 1.05f;
             // Light the entire dot as one unit when the bass pulse crosses its midpoint.
             pose.center.audio_distance_m = ctx.distance_m + (0.5f * unit - pos);
-            pose.center.audio_glow_weight = 1.25f;
-            pose.center.audio_lift_weight = 0.0f;
-            pose.center.audio_width_weight = 0.35f;
+            pose.center.audio_glow_weight = 1.55f;
+            pose.center.audio_lift_weight = 0.85f;
+            pose.center.audio_width_weight = 0.95f;
         } else if (pos >= 2.0f * unit && pos < 5.0f * unit) {
             pose.center.active = true;
             pose.center.shape = SegmentShape::stroke;
@@ -588,9 +600,9 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
             pose.center.brightness = 1.0f;
             // Light the entire dash as one unit when the bass pulse crosses its midpoint.
             pose.center.audio_distance_m = ctx.distance_m + (3.5f * unit - pos);
-            pose.center.audio_glow_weight = 1.25f;
-            pose.center.audio_lift_weight = 0.0f;
-            pose.center.audio_width_weight = 0.35f;
+            pose.center.audio_glow_weight = 1.55f;
+            pose.center.audio_lift_weight = 0.85f;
+            pose.center.audio_width_weight = 0.95f;
         }
         break;
     }
@@ -608,9 +620,9 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
             pose.center.lift_m = 0.02f;
             pose.center.width_scale = 0.36f;
             pose.center.brightness = 0.88f + 0.27f * u_br;
-            pose.center.audio_glow_weight = 1.30f;
-            pose.center.audio_width_weight = 1.40f;
-            pose.center.audio_lift_weight = 0.0f;
+            pose.center.audio_glow_weight = 1.75f;
+            pose.center.audio_width_weight = 1.60f;
+            pose.center.audio_lift_weight = 0.95f;
         }
         break;
     }
@@ -622,10 +634,16 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
         const float vert_amp = std::min(config.helix_height_m, 0.45f * ceiling);
         const float baseline = vert_amp + 0.02f;
 
+        const float pat = audio_pattern_scale(ctx.audio);
+        const float lscale = audio_lift_scale(ctx.audio);
         const float wave0 = sample_audio_intensity(ctx.audio, ctx.distance_m - 0.5f * interval);
         const float wave1 = sample_audio_intensity(ctx.audio, ctx.distance_m + 0.5f * interval);
-        const float r0 = base_radius * (1.0f + 0.15f * wave0);
-        const float r1 = base_radius * (1.0f + 0.15f * wave1);
+        const float r0 = base_radius * (1.0f + 0.55f * pat * wave0);
+        const float r1 = base_radius * (1.0f + 0.55f * pat * wave1);
+        const float v0 = vert_amp * (1.0f + 0.55f * pat * wave0);
+        const float v1 = vert_amp * (1.0f + 0.55f * pat * wave1);
+        const float base0 = baseline + 0.08f * lscale * wave0;
+        const float base1 = baseline + 0.08f * lscale * wave1;
 
         const float time_phase = static_cast<float>(ctx.anim_time_s) / period;
         const float phi0 = kTwoPi * (station_m / wavelength - time_phase);
@@ -640,20 +658,20 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
         pose.left.start_lateral_m = r0 * s0;
         pose.left.end_lateral_m = r1 * s1;
         pose.left.lateral_m = 0.5f * (pose.left.start_lateral_m + pose.left.end_lateral_m);
-        pose.left.start_lift_m = std::clamp(baseline + vert_amp * c0, 0.01f, ceiling);
-        pose.left.end_lift_m = std::clamp(baseline + vert_amp * c1, 0.01f, ceiling);
+        pose.left.start_lift_m = std::clamp(base0 + v0 * c0, 0.01f, ceiling);
+        pose.left.end_lift_m = std::clamp(base1 + v1 * c1, 0.01f, ceiling);
         pose.left.lift_m = 0.5f * (pose.left.start_lift_m + pose.left.end_lift_m);
         pose.left.width_scale = 0.18f;
-        pose.left.audio_glow_weight = 0.90f;
+        pose.left.audio_glow_weight = 1.45f;
         pose.left.audio_lift_weight = 0.0f;
-        pose.left.audio_width_weight = 0.30f;
+        pose.left.audio_width_weight = 0.90f;
 
         pose.right = pose.left;
         pose.right.start_lateral_m = -r0 * s0;
         pose.right.end_lateral_m = -r1 * s1;
         pose.right.lateral_m = -pose.left.lateral_m;
-        pose.right.start_lift_m = std::clamp(baseline - vert_amp * c0, 0.01f, ceiling);
-        pose.right.end_lift_m = std::clamp(baseline - vert_amp * c1, 0.01f, ceiling);
+        pose.right.start_lift_m = std::clamp(base0 - v0 * c0, 0.01f, ceiling);
+        pose.right.end_lift_m = std::clamp(base1 - v1 * c1, 0.01f, ceiling);
         pose.right.lift_m = 0.5f * (pose.right.start_lift_m + pose.right.end_lift_m);
         break;
     }
@@ -672,17 +690,19 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
     case CruiseTransformMode::runway: {
         const std::int64_t stride = std::max<std::int64_t>(1, static_cast<std::int64_t>(std::lround(config.runway_spacing_m / interval)));
         if (floor_mod(ctx.world_idx, stride) == 0) {
+            const float pat = audio_pattern_scale(ctx.audio);
+            const float wave = sample_audio_intensity(ctx.audio, ctx.distance_m);
             const float sweep = 0.72f + 0.38f * (0.5f + 0.5f * std::sin(kTwoPi * (ctx.distance_m / 48.0f - static_cast<float>(ctx.anim_time_s) * 0.55f)));
             pose.left.active = true;
             pose.left.shape = SegmentShape::stroke;
             pose.left.lateral_m = -config.split_offset_m;
             pose.left.lift_m = 0.0f;
             pose.left.width_scale = 0.30f;
-            pose.left.length_scale = 1.15f;
+            pose.left.length_scale = 1.15f + 0.35f * std::clamp(wave * pat, 0.0f, 1.5f);
             pose.left.brightness = sweep;
-            pose.left.audio_glow_weight = 1.25f;
-            pose.left.audio_lift_weight = 0.0f;
-            pose.left.audio_width_weight = 0.35f;
+            pose.left.audio_glow_weight = 1.65f;
+            pose.left.audio_lift_weight = 0.95f;
+            pose.left.audio_width_weight = 1.15f;
 
             pose.right = pose.left;
             pose.right.lateral_m = config.split_offset_m;
@@ -691,19 +711,25 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
     }
 
     case CruiseTransformMode::maglev: {
+        const float lscale = audio_lift_scale(ctx.audio);
+        const float wave0 = sample_audio_intensity(ctx.audio, ctx.distance_m - 0.5f * interval);
+        const float wave1 = sample_audio_intensity(ctx.audio, ctx.distance_m + 0.5f * interval);
+        const float lift0 = std::clamp(0.02f + 0.14f * lscale * wave0, 0.01f, ceiling);
+        const float lift1 = std::clamp(0.02f + 0.14f * lscale * wave1, 0.01f, ceiling);
+
         pose.left.active = true;
         pose.left.shape = SegmentShape::stroke;
         pose.left.use_endpoints = true;
         pose.left.start_lateral_m = -config.split_offset_m;
         pose.left.end_lateral_m = -config.split_offset_m;
         pose.left.lateral_m = -config.split_offset_m;
-        pose.left.start_lift_m = 0.02f;
-        pose.left.end_lift_m = 0.02f;
-        pose.left.lift_m = 0.02f;
+        pose.left.start_lift_m = lift0;
+        pose.left.end_lift_m = lift1;
+        pose.left.lift_m = 0.5f * (lift0 + lift1);
         pose.left.width_scale = 0.16f;
-        pose.left.audio_glow_weight = 1.0f;
+        pose.left.audio_glow_weight = 1.35f;
         pose.left.audio_lift_weight = 0.0f;
-        pose.left.audio_width_weight = 0.25f;
+        pose.left.audio_width_weight = 0.85f;
 
         pose.right = pose.left;
         pose.right.start_lateral_m = config.split_offset_m;
@@ -716,12 +742,12 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
             pose.aux.shape = SegmentShape::stroke;
             pose.aux.crossbar = true;
             pose.aux.lateral_m = config.split_offset_m;
-            pose.aux.lift_m = 0.015f;
+            pose.aux.lift_m = std::clamp(0.015f + 0.14f * lscale * 0.5f * (wave0 + wave1), 0.01f, ceiling);
             pose.aux.width_scale = 0.16f;
             pose.aux.brightness = 0.85f;
-            pose.aux.audio_glow_weight = 1.45f;
+            pose.aux.audio_glow_weight = 1.85f;
             pose.aux.audio_lift_weight = 0.0f;
-            pose.aux.audio_width_weight = 0.40f;
+            pose.aux.audio_width_weight = 1.20f;
         }
         break;
     }
@@ -808,33 +834,44 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
         const HeartbeatSample s1 = heartbeat_sample(travel - d1, spacing, max_lat, ceiling);
         const float peak_env = std::max(s0.pulse_env, s1.pulse_env);
 
+        const float pat = audio_pattern_scale(ctx.audio);
+        const float lscale = audio_lift_scale(ctx.audio);
+        const float wave0 = sample_audio_intensity(ctx.audio, d0);
+        const float wave1 = sample_audio_intensity(ctx.audio, d1);
+        const float lat0 = s0.lateral_m * (1.0f + 0.45f * pat * wave0);
+        const float lat1 = s1.lateral_m * (1.0f + 0.45f * pat * wave1);
+        const float lift0 = std::clamp(s0.lift_m + 0.15f * lscale * wave0, 0.005f, ceiling);
+        const float lift1 = std::clamp(s1.lift_m + 0.15f * lscale * wave1, 0.005f, ceiling);
+        const float audio_env = std::clamp(0.5f * (wave0 + wave1) * pat, 0.0f, 1.0f);
+
         pose.center.active = true;
         pose.center.shape = SegmentShape::stroke;
         pose.center.use_endpoints = true;
-        pose.center.start_lateral_m = s0.lateral_m;
-        pose.center.end_lateral_m = s1.lateral_m;
-        pose.center.lateral_m = 0.5f * (s0.lateral_m + s1.lateral_m);
-        pose.center.start_lift_m = s0.lift_m;
-        pose.center.end_lift_m = s1.lift_m;
-        pose.center.lift_m = 0.5f * (s0.lift_m + s1.lift_m);
+        pose.center.start_lateral_m = lat0;
+        pose.center.end_lateral_m = lat1;
+        pose.center.lateral_m = 0.5f * (lat0 + lat1);
+        pose.center.start_lift_m = lift0;
+        pose.center.end_lift_m = lift1;
+        pose.center.lift_m = 0.5f * (lift0 + lift1);
         pose.center.width_scale = 0.14f + 0.24f * peak_env;
         pose.center.brightness = 0.48f + 1.27f * peak_env;
-        pose.center.audio_glow_weight = 0.35f + 1.35f * peak_env;
-        pose.center.audio_lift_weight = 0.90f * peak_env;
-        pose.center.audio_width_weight = 0.45f * peak_env;
+        pose.center.audio_glow_weight = 1.15f + 0.65f * peak_env;
+        pose.center.audio_lift_weight = 0.0f;
+        pose.center.audio_width_weight = 0.85f + 0.45f * peak_env;
 
-        // Luminous oscilloscope flare riding on the sharp R-peak.
-        if (peak_env > 0.45f) {
-            const float flare = std::clamp((peak_env - 0.45f) / 0.55f, 0.0f, 1.0f);
+        // Luminous oscilloscope flare riding on the sharp R-peak or strong bass impulse.
+        const float flare_drive = std::max(peak_env, audio_env);
+        if (flare_drive > 0.45f) {
+            const float flare = std::clamp((flare_drive - 0.45f) / 0.55f, 0.0f, 1.0f);
             pose.aux.active = true;
             pose.aux.shape = SegmentShape::point;
             pose.aux.lateral_m = pose.center.lateral_m;
             pose.aux.lift_m = pose.center.lift_m;
             pose.aux.width_scale = 0.26f + 0.32f * flare;
             pose.aux.brightness = 1.65f * flare;
-            pose.aux.audio_glow_weight = 1.25f;
+            pose.aux.audio_glow_weight = 1.75f;
             pose.aux.audio_lift_weight = 0.0f;
-            pose.aux.audio_width_weight = 0.85f;
+            pose.aux.audio_width_weight = 1.35f;
         }
         break;
     }
@@ -846,11 +883,16 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
         const float d0 = ctx.distance_m - 0.5f * interval;
         const float d1 = ctx.distance_m + 0.5f * interval;
 
+        const float pat = audio_pattern_scale(ctx.audio);
+        const float lscale = audio_lift_scale(ctx.audio);
+        const float wave0 = sample_audio_intensity(ctx.audio, d0);
+        const float wave1 = sample_audio_intensity(ctx.audio, d1);
+
         // Primary centerline wave crest.
         const float e0 = ripple_envelope(d0, ctx.anim_time_s, wavelength, 0.0f);
         const float e1 = ripple_envelope(d1, ctx.anim_time_s, wavelength, 0.0f);
-        const float y0 = std::clamp(0.015f + height * e0, 0.01f, ceiling);
-        const float y1 = std::clamp(0.015f + height * e1, 0.01f, ceiling);
+        const float y0 = std::clamp(0.015f + height * e0 + 0.15f * lscale * wave0, 0.01f, ceiling);
+        const float y1 = std::clamp(0.015f + height * e1 + 0.15f * lscale * wave1, 0.01f, ceiling);
         const float crest_env = 0.5f * (e0 + e1);
 
         pose.center.active = true;
@@ -861,19 +903,19 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
         pose.center.lift_m = 0.5f * (y0 + y1);
         pose.center.width_scale = 0.16f + 0.30f * crest_env;
         pose.center.brightness = 0.42f + 1.13f * crest_env;
-        pose.center.audio_glow_weight = 0.95f;
-        pose.center.audio_lift_weight = 1.0f;
-        pose.center.audio_width_weight = 0.35f;
+        pose.center.audio_glow_weight = 1.50f;
+        pose.center.audio_lift_weight = 0.0f;
+        pose.center.audio_width_weight = 1.05f;
 
         // Paired outer wake strands expanding laterally behind each passing crest.
         constexpr float kWakePhaseLagRad = -0.44f * kPi;
         const float w0 = ripple_envelope(d0, ctx.anim_time_s, wavelength, kWakePhaseLagRad);
         const float w1 = ripple_envelope(d1, ctx.anim_time_s, wavelength, kWakePhaseLagRad);
         const float wake_env = 0.5f * (w0 + w1);
-        const float lat0 = lerp_f(0.22f * spread, spread, w0);
-        const float lat1 = lerp_f(0.22f * spread, spread, w1);
-        const float wy0 = std::clamp(0.01f + 0.55f * height * w0, 0.01f, ceiling);
-        const float wy1 = std::clamp(0.01f + 0.55f * height * w1, 0.01f, ceiling);
+        const float lat0 = lerp_f(0.22f * spread, spread, w0) + 0.35f * spread * pat * wave0;
+        const float lat1 = lerp_f(0.22f * spread, spread, w1) + 0.35f * spread * pat * wave1;
+        const float wy0 = std::clamp(0.01f + 0.55f * height * w0 + 0.11f * lscale * wave0, 0.01f, ceiling);
+        const float wy1 = std::clamp(0.01f + 0.55f * height * w1 + 0.11f * lscale * wave1, 0.01f, ceiling);
 
         pose.left.active = true;
         pose.left.shape = SegmentShape::stroke;
@@ -886,9 +928,9 @@ StationPose evaluate_mode_pose(CruiseTransformMode mode,
         pose.left.lift_m = 0.5f * (wy0 + wy1);
         pose.left.width_scale = 0.10f + 0.18f * wake_env;
         pose.left.brightness = 0.22f + 1.08f * wake_env;
-        pose.left.audio_glow_weight = 0.80f;
-        pose.left.audio_lift_weight = 0.50f;
-        pose.left.audio_width_weight = 0.30f;
+        pose.left.audio_glow_weight = 1.40f;
+        pose.left.audio_lift_weight = 0.0f;
+        pose.left.audio_width_weight = 0.95f;
 
         pose.right = pose.left;
         pose.right.start_lateral_m = lat0;

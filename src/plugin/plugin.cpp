@@ -450,6 +450,7 @@ void update_trace() {
         audio_ctx.intensity = line.audio_intensity;
         audio_ctx.glow_intensity = line.audio_glow_intensity;
         audio_ctx.lift_intensity = line.audio_lift_intensity;
+        audio_ctx.pattern_intensity = line.audio_cruise_pattern_intensity;
         audio_ptr = &audio_ctx;
     }
     anti_fatigue.process(segments, fatigue_input, line.anti_fatigue,
